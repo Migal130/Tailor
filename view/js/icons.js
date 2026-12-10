@@ -86,13 +86,20 @@
     const SLOTS = { Body: 'body', Head: 'head', Hair: 'hair', 'Long Hair': 'hair', Hands: 'hands', Forearms: 'forearms', Feet: 'feet', Calves: 'calves', Shield: 'shield', Amulet: 'amulet', Ring: 'ring', Circlet: 'circlet', Ears: 'ears', Tail: 'tail' };
     const slotKey = name => SLOTS[name] || 'other';
 
+    const templates = new Map();
     function svg(name, cls) {
         return '<svg class="' + (cls || 'i') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (paths[name] || '') + '</svg>';
     }
     function element(name, cls) {
-        const wrap = document.createElement('span');
-        wrap.innerHTML = svg(name, cls);
-        return wrap.firstElementChild;
+        const key = name + '\0' + (cls || 'i');
+        let tpl = templates.get(key);
+        if (!tpl) {
+            const wrap = document.createElement('span');
+            wrap.innerHTML = svg(name, cls);
+            tpl = wrap.firstElementChild;
+            if (tpl) templates.set(key, tpl);
+        }
+        return tpl ? tpl.cloneNode(true) : null;
     }
     // A painted icon at one of its cut sizes. The text beside it carries the meaning; alt stays empty.
     function image(src, width, height, cls) {

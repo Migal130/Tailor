@@ -1,5 +1,7 @@
 #include "events/CellHandler.h"
+#include "DelayedTask.h"
 #include "api/ModOverrides.h"
+#include "api/SituationRules.h"
 #include "events/SituationHandler.h"
 #include "outfit/Children.h"
 #include "outfit/OutfitAssignments.h"
@@ -11,7 +13,6 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
-#include <thread>
 #include <unordered_set>
 
 namespace
@@ -36,11 +37,18 @@ namespace
     std::atomic<std::uint64_t> sOutfitTaskGeneration{1};
     std::mutex sPendingOutfitMutex;
     std::unordered_set<std::uint32_t> sPendingOutfitHandles;
+    std::unordered_set<std::uint32_t> sPendingWigHandles;
 
     void FinishOutfitTask(RE::ActorHandle actorHandle)
     {
         std::lock_guard lock(sPendingOutfitMutex);
         sPendingOutfitHandles.erase(actorHandle.native_handle());
+    }
+
+    void FinishWigTask(RE::ActorHandle actorHandle)
+    {
+        std::lock_guard lock(sPendingOutfitMutex);
+        sPendingWigHandles.erase(actorHandle.native_handle());
     }
 
     // Extra frame delay for NFF-managed followers.  NFF's outfit switching
@@ -74,6 +82,11 @@ namespace
             SituationHandler::GetSingleton()->ApplyForSituation(actor);
             return true;
         }
+        // So do a mod's per-NPC situation rules.
+        if (SituationRules::GetSingleton().HasActorRules(actorId)) {
+            SituationHandler::GetSingleton()->ApplyForSituation(actor);
+            return true;
+        }
 
         // Her last outfit was deleted. A new assignment since then supersedes
         // this, and clears the mark itself.
@@ -100,6 +113,16 @@ namespace
                 return true;
             }
             OutfitManager::GetSingleton().ForgetReturnToOwnOutfit(actorId);
+        }
+
+        // A mod's situation rules dressed her and Tailor still owes her own outfit (the rules' dressed mark, saved with
+        // the game), and Tailor keeps no outfit of hers: the situation flow, which the mark lets in, gives it back where
+        // no rule answers. In a ruled faction, the poll decides instead: it scans first, so a faction rule that still
+        // dresses her isn't undone, and it lets her settle.
+        if (SituationRules::GetSingleton().IsDressed(actorId) && !assignments.HasAssignment(actorId)) {
+            auto* situations = SituationHandler::GetSingleton();
+            if (!situations->InRuledFaction(actor)) situations->ApplyForSituation(actor);
+            return true;
         }
 
         if (assignments.HasAnySituation(actorId)) {
@@ -180,10 +203,7 @@ namespace
         };
 
         if (delayMs > 0) {
-            std::thread([delayMs, schedule = std::move(schedule)]() mutable {
-                std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-                SKSE::GetTaskInterface()->AddTask(std::move(schedule));
-            }).detach();
+            Tailor::Delayed::AddTask(std::chrono::milliseconds(delayMs), std::move(schedule));
             return;
         }
 
@@ -248,7 +268,10 @@ namespace
             if (generation != sOutfitTaskGeneration.load()) return;
 
             auto actorPtr = actorHandle.get();
-            if (!actorPtr) return;
+            if (!actorPtr) {
+                FinishWigTask(actorHandle);
+                return;
+            }
             auto* actor = actorPtr.get();
 
             if (!actor->Is3DLoaded()) {
@@ -262,6 +285,7 @@ namespace
                 } else {
                     logger::warn("CellHandler: gave up wig re-equip on {} after {} retries",
                         actor->GetDisplayFullName(), attempt);
+                    FinishWigTask(actorHandle);
                 }
                 return;
             }
@@ -279,15 +303,13 @@ namespace
             }
 
             DoWigReEquip(actor, attempt);
+            FinishWigTask(actorHandle);
         };
 
         // AddTask calls made from inside a running task drain in the same frame.
         // Use real time between retries so actor 3D and NFF outfit work can advance.
         if (delayMs > 0) {
-            std::thread([delayMs, schedule = std::move(schedule)]() mutable {
-                std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-                SKSE::GetTaskInterface()->AddTask(std::move(schedule));
-            }).detach();
+            Tailor::Delayed::AddTask(std::chrono::milliseconds(delayMs), std::move(schedule));
             return;
         }
 
@@ -299,6 +321,14 @@ void CellHandler::QueueWigReEquip(RE::ActorHandle actorHandle)
 {
     const auto actor = actorHandle.get();
     if (!actor || actor->IsPlayerRef()) return;
+    const auto handle = actorHandle.native_handle();
+    if (handle == 0) return;
+    {
+        std::lock_guard lock(sPendingOutfitMutex);
+        if (!sPendingWigHandles.insert(handle).second) {
+            return;
+        }
+    }
     DeferWigReEquip(actorHandle, 0, false, sOutfitTaskGeneration.load(), kWigInitialDelayMs);
 }
 
@@ -343,6 +373,7 @@ void CellHandler::InvalidatePendingOutfitTasks()
     {
         std::lock_guard lock(sPendingOutfitMutex);
         sPendingOutfitHandles.clear();
+        sPendingWigHandles.clear();
     }
     sStaggerIndex.store(0);
     sLastStaggerTimeMs.store(0);
@@ -376,6 +407,7 @@ RE::BSEventNotifyControl CellHandler::ProcessEvent(
     auto actorId = actor->GetFormID();
     if (outfitAssignments.HasAssignment(actorId) || outfitAssignments.HasAnySituation(actorId) ||
         outfitAssignments.IsRestoreDefaultPending(actorId) || ModOverrides::GetSingleton().Contains(actorId) ||
+        SituationRules::GetSingleton().HasActorRules(actorId) || SituationRules::GetSingleton().IsDressed(actorId) ||
         OutfitManager::GetSingleton().IsReturningToOwnOutfit(actorId)) {
         // Auto-reset stagger counter after a gap (new cell transition burst)
         auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -393,12 +425,7 @@ RE::BSEventNotifyControl CellHandler::ProcessEvent(
     if (WigManager::GetSingleton().HasPendingHeadwear(actor) ||
         WigAssignments::GetSingleton().HasAssignment(actorId) ||
         WigAssignments::GetSingleton().HasAnySituation(actorId)) {
-        DeferWigReEquip(
-            actor->GetHandle(),
-            0,
-            false,
-            sOutfitTaskGeneration.load(),
-            kWigInitialDelayMs);
+        QueueWigReEquip(actor->GetHandle());
     }
 
     return RE::BSEventNotifyControl::kContinue;

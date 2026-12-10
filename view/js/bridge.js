@@ -36,6 +36,7 @@
             },
             get: topic => values.get(topic),
             has: topic => values.has(topic),
+            drop: topic => { values.delete(topic); },
             version: topic => versions.get(topic) || 0,
             changed(topic) {
                 const v = versions.get(topic) || 0;
@@ -68,7 +69,12 @@
         },
         send(name, payload) {
             if (!bridge.hasHost()) { console.warn('Tailor: no host for action ' + name); return false; }
-            bridge.host.send(name, JSON.stringify(payload === undefined ? {} : payload));
+            let body = payload === undefined ? {} : payload;
+            const gen = store.get('tailorSetPreviewOpenGeneration');
+            if (typeof gen === 'number' && gen > 0 && body !== null && typeof body === 'object' && !Array.isArray(body)) {
+                body = Object.assign({}, body, { _openGen: gen });
+            }
+            bridge.host.send(name, JSON.stringify(body));
             return true;
         }
     });

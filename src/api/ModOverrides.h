@@ -25,6 +25,7 @@ public:
     [[nodiscard]] std::vector<RE::FormID> Actors() const;
     // A deleted outfit: every override using it goes; returns who had one.
     std::vector<RE::FormID> ForgetOutfit(int outfitId);
+    void Prune();
 
     [[nodiscard]] std::string Save() const;
     void Load(std::string_view payload, const SKSE::SerializationInterface* serialization);

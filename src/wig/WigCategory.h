@@ -64,8 +64,6 @@ struct WigEntry
     RE::TESObjectARMO* Resolve() const
     {
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
-        if (!dataHandler) return nullptr;
-        auto* form = dataHandler->LookupForm(formId, plugin);
-        return form ? form->As<RE::TESObjectARMO>() : nullptr;
+        return Tailor::Persistence::LookupFormChecked<RE::TESObjectARMO>(dataHandler, formId, plugin);
     }
 };

@@ -170,11 +170,26 @@ void WigLibrary::Clear()
 
 std::vector<RE::TESObjectARMO*> WigLibrary::ResolvedWigs() const
 {
-    std::vector<RE::TESObjectARMO*> wigs;
-    for (std::size_t i = 0; i < kCategoryCount; ++i) {
-        for (const auto& wig : GetCategory(static_cast<WigCategory>(i))) {
-            if (auto* armor = wig.Resolve()) wigs.push_back(armor);
+    std::vector<WigEntry> entries;
+    std::uint64_t revision = 0;
+    {
+        std::lock_guard lock(_mutex);
+        if (_resolvedValid && _resolvedRevision == _revision) return _resolvedCache;
+        revision = _revision;
+        for (const auto& cat : _categories) {
+            entries.insert(entries.end(), cat.begin(), cat.end());
         }
+    }
+    std::vector<RE::TESObjectARMO*> wigs;
+    wigs.reserve(entries.size());
+    for (const auto& wig : entries) {
+        if (auto* armor = wig.Resolve()) wigs.push_back(armor);
+    }
+    std::lock_guard lock(_mutex);
+    if (_revision == revision) {
+        _resolvedCache = wigs;
+        _resolvedRevision = revision;
+        _resolvedValid = true;
     }
     return wigs;
 }

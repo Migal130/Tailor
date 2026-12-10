@@ -168,6 +168,15 @@ private:
     void RestoreAssignedOutfit(RE::Actor* actor);
     void QueuePreviewDiagnostics(RE::ActorHandle actor, std::uint64_t generation);
     void QueueEquipmentAudit(RE::Actor* actor, RE::BGSOutfit* outfit) const;
+    void RecordTouchedBase(RE::TESNPC* npc) const;
+
+    struct TouchedBaseState
+    {
+        RE::BGSOutfit* defaultOutfit = nullptr;
+        RE::BGSOutfit* sleepOutfit = nullptr;
+        bool defaultHadChange = false;
+        bool sleepHadChange = false;
+    };
 
     bool ApplyPlayerOutfit(RE::Actor* player, const CustomOutfit& outfit);
     bool RestorePlayerOwnGear(RE::Actor* player);
@@ -200,6 +209,9 @@ private:
     // Tailor's control (an undress mod redressing, ResetInventory) then dresses them
     // in whoever was dressed last.
     std::unordered_map<RE::FormID, OutfitPair> _actorOutfits;
+    // Plugin-backed TESNPC bases whose defaultOutfit or sleepOutfit was pointed at a Tailor runtime form,
+    // keyed by TESNPC FormID so despawned non-persistent actors still get detached on game load.
+    mutable std::unordered_map<RE::FormID, TouchedBaseState> _touchedBases;
     // What each runtime outfit's crafted pieces are, by the BGSOutfit's FormID: set as a flush fills the outfit, read
     // when the engine's copies of it are made (InitializeHiddenOutfitItems).
     std::unordered_map<RE::FormID, decltype(OutfitPair::crafted)> _craftedByOutfit;

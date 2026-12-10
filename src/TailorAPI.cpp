@@ -86,10 +86,13 @@ extern "C"
         return TailorUI::GetSingleton().IsOpen();
     }
 
-    // Tailor 3.0: the mod API's C++ interface, TailorAPI::ITailorInterface1 for version 1 (the same
-    // instance on every call), else nullptr. docs/api/TailorAPI.h's RequestInterface1() calls it.
+    // Tailor 3.0: the mod API's C++ interface, TailorAPI::ITailorInterface1 for version 1 and (from API 1.1)
+    // TailorAPI::ITailorInterface2 for version 2 (the same instance on every call), else nullptr.
+    // docs/api/TailorAPI.h's RequestInterface1() and RequestInterface2() call it.
     DLLEXPORT void* RequestTailorInterface(std::uint32_t version)
     {
-        return version == 1 ? Tailor::Api::Interface1() : nullptr;
+        if (version == 1) return Tailor::Api::Interface1();
+        if (version == 2) return Tailor::Api::Interface2();
+        return nullptr;
     }
 }

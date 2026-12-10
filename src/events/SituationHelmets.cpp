@@ -1,5 +1,6 @@
 #include "events/SituationHelmets.h"
 #include "events/HideSettingsPolicy.h"
+#include "PreferenceStore.h"
 #include "wig/WigAssignments.h"
 #include "wig/WigLibrary.h"
 #include "wig/WigManager.h"
@@ -162,11 +163,16 @@ bool SituationHelmets::ForgetCopy(RE::FormID actorId, const Tailor::Wigs::Headwe
     return it != _taken.end() && std::erase(it->second.copies, copy) > 0;
 }
 
-void SituationHelmets::EnterCopy(RE::FormID actorId, const Tailor::Wigs::HeadwearCopy& copy)
+void SituationHelmets::EnterCopy(RE::FormID actorId, const Tailor::Wigs::HeadwearCopy& copy, int look)
 {
     std::scoped_lock lock(_mutex);
     const auto it = _taken.find(actorId);
-    if (it == _taken.end()) return;
+    if (it == _taken.end()) {
+        if (look >= 0 && PreferenceStore::GetSingleton().Get().hideHelmets) {
+            _taken.emplace(actorId, Taken{look, {copy}});
+        }
+        return;
+    }
     if (std::ranges::find(it->second.copies, copy) == it->second.copies.end()) it->second.copies.push_back(copy);
 }
 

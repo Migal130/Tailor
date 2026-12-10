@@ -4,7 +4,8 @@
 * * someone wears and which situation they are in, and dress anyone in a Tailor outfit until your mod
 * * lets go (an override)
 * *
-* * required: Tailor 3.0 or newer, API version 1.0 (check Tailor.GetApiVersion())
+* * required: Tailor 3.0 or newer, API version 1.0 (check Tailor.GetApiVersion()); the situation category
+* * rules at the end need the API version 1.1
 * *
 * * HOW TO CALL
 * * call each function on the script by name: Tailor.FunctionName(...)
@@ -556,6 +557,118 @@ Bool Function HasOutfitOverride(Actor akActor) Global Native
 */;
 Bool Function ClearOutfitOverride(Actor akActor) Global Native
 
+
+;/* SITUATION CATEGORY RULES (API 1.1)
+* * a rule gives an NPC, or every NPC in a faction, a category for one situation; Tailor dresses them in a
+* * random outfit they can wear from it whenever that situation applies, until your mod clears the rule
+* * - situations are named as in HasSituation; categories as in OverrideWithCategory: an armor type, a
+* *   situation pool or a custom category
+* * - a rule is for NPCs: never the player, a child, the dead or a creature
+* * - one rule per NPC (or faction) and situation: setting it again replaces the earlier one, whichever mod
+* *   set it; an NPC can have a rule for each situation
+* * - kept in the save, and lasts through saving and loading until it is cleared; deleting its category
+* *   clears it, as does the player confirming or clearing that situation's outfit for that NPC in
+* *   Tailor's screens, and resetting or setting their outfit there (the faction's rules stay: the player's
+* *   own choice for a situation simply outranks them)
+* * - the outfit is picked once per game day, and kept until the next day, as Tailor's own Random is
+* * - rules follow Tailor's situation order: where nothing answers Home, a Town rule covers it; the
+* *   player's own choice for a situation outranks a faction's rule, and the NPC's own rule outranks both;
+* *   an OverrideWith... override outranks all of them
+* * - an NPC with no rule that applies keeps what they wore before: their regular outfit in Tailor, or
+* *   their own outfit
+* * - a faction rule covers every loaded member, checked about once a second, so an NPC added to or
+* *   removed from the faction is dressed or released within a few seconds
+*/;
+
+;/* SetSituationCategory
+* * gives the NPC a rule: in that situation they wear a random outfit they can wear from that category
+* * a loaded NPC is dressed from the next frame on; one who isn't loaded is dressed when they load
+* *
+* * required API version: 1.1
+* *
+* * @param: akActor, the NPC
+* * @param: asSituation, "adventuring", "town", "home", "sleep", "swimming" or "warm" (any capitals)
+* * @param: asCategory, the category's name as Tailor shows it
+* *
+* * @return: true when accepted; false when akActor is None, the player, dead, a child or a creature,
+* *          asSituation is not a situation, the category doesn't exist, or no outfit in it fits the NPC's
+* *          sex now
+*/;
+Bool Function SetSituationCategory(Actor akActor, String asSituation, String asCategory) Global Native
+
+;/* ClearSituationCategory
+* * ends the NPC's rule for the situation, whichever mod set it; when it was their last rule they are
+* * dressed by their usual rules, or get their own outfit back
+* *
+* * required API version: 1.1
+* *
+* * @param: akActor, the NPC
+* * @param: asSituation, a situation as in SetSituationCategory; "" (the default) clears every one of
+* *         their rules
+* *
+* * @return: true when a rule was cleared; false when there was none, akActor is None or a child, or
+* *          asSituation is not a situation
+*/;
+Bool Function ClearSituationCategory(Actor akActor, String asSituation = "") Global Native
+
+;/* GetSituationCategory
+* * the category of the NPC's own rule for the situation, as it was set; not a faction's rule, not what
+* * Tailor would put on them, and not whether the player's choice hides it
+* *
+* * required API version: 1.1
+* *
+* * @param: akActor, the NPC
+* * @param: asSituation, a situation as in SetSituationCategory
+* *
+* * @return: the category's name as Tailor shows it; "" when they have no rule for it, akActor is None or
+* *          a child, or asSituation is not a situation
+*/;
+String Function GetSituationCategory(Actor akActor, String asSituation) Global Native
+
+;/* SetFactionSituationCategory
+* * gives every NPC in the faction a rule, as SetSituationCategory does for one; the sex of the NPCs isn't
+* * checked here: an NPC for whom no outfit in the category fits is left as they are
+* * rules for factions are kept in the order they were set, and the newest wins where two apply to one NPC
+* * in the same situation
+* *
+* * required API version: 1.1
+* *
+* * @param: akFaction, the faction
+* * @param: asSituation, "adventuring", "town", "home", "sleep", "swimming" or "warm" (any capitals)
+* * @param: asCategory, the category's name as Tailor shows it
+* *
+* * @return: true when accepted; false when akFaction is None, asSituation is not a situation, or the
+* *          category doesn't exist
+*/;
+Bool Function SetFactionSituationCategory(Faction akFaction, String asSituation, String asCategory) Global Native
+
+;/* ClearFactionSituationCategory
+* * ends the faction's rule for the situation, whichever mod set it; NPCs it dressed and no other rule
+* * covers are released within a few seconds
+* *
+* * required API version: 1.1
+* *
+* * @param: akFaction, the faction
+* * @param: asSituation, a situation as in SetSituationCategory; "" (the default) clears every one of
+* *         the faction's rules
+* *
+* * @return: true when a rule was cleared; false when there was none, akFaction is None, or asSituation
+* *          is not a situation
+*/;
+Bool Function ClearFactionSituationCategory(Faction akFaction, String asSituation = "") Global Native
+
+;/* GetFactionSituationCategory
+* * the category of the faction's rule for the situation, as it was set
+* *
+* * required API version: 1.1
+* *
+* * @param: akFaction, the faction
+* * @param: asSituation, a situation as in SetSituationCategory
+* *
+* * @return: the category's name as Tailor shows it; "" when the faction has no rule for it, akFaction is
+* *          None, or asSituation is not a situation
+*/;
+String Function GetFactionSituationCategory(Faction akFaction, String asSituation) Global Native
 
 ; ██╗   ██╗████████╗██╗██╗     ██╗████████╗██╗   ██╗
 ; ██║   ██║╚══██╔══╝██║██║     ██║╚══██╔══╝╚██╗ ██╔╝

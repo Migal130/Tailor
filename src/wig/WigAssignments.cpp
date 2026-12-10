@@ -551,6 +551,14 @@ std::unordered_map<RE::FormID, WigSituationalAssignment> WigAssignments::GetAllS
     return _situations;
 }
 
+void WigAssignments::CollectSituationActors(std::unordered_set<RE::FormID>& out) const
+{
+    std::lock_guard lock(_mutex);
+    for (const auto& [id, assignment] : _situations) {
+        if (assignment.HasAnySituation()) out.insert(id);
+    }
+}
+
 PlayerWigRow WigAssignments::ExportPlayer() const
 {
     std::lock_guard lock(_mutex);

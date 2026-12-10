@@ -2,6 +2,7 @@
 
 #include "outfit/CraftedPiece.h"
 #include "outfit/Utf8.h"
+#include "persistence/AssignmentIdentity.h"
 
 #include <cstdint>
 #include <optional>
@@ -24,9 +25,7 @@ struct ArmorItem
     RE::TESObjectARMO* Resolve() const
     {
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
-        if (!dataHandler) return nullptr;
-        auto* form = dataHandler->LookupForm(formId, plugin);
-        return form ? form->As<RE::TESObjectARMO>() : nullptr;
+        return Tailor::Persistence::LookupFormChecked<RE::TESObjectARMO>(dataHandler, formId, plugin);
     }
 };
 

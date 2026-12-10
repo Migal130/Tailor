@@ -18,6 +18,34 @@ namespace Tailor::Persistence
         return id;
     }
 
+    inline bool IsOverflowingLightFormID(RE::TESDataHandler* dataHandler, RE::FormID localId, const std::string& plugin)
+    {
+        if (!dataHandler || plugin.empty() || localId == 0 || localId > 0xFFFFFF) return true;
+        if (localId > 0xFFF) {
+            if (const auto* file = dataHandler->LookupModByName(plugin); file && file->IsLight()) return true;
+        }
+        return false;
+    }
+
+    inline RE::FormID LookupFormIDChecked(RE::TESDataHandler* dataHandler, RE::FormID localId, const std::string& plugin)
+    {
+        if (IsOverflowingLightFormID(dataHandler, localId, plugin)) return 0;
+        return dataHandler->LookupFormID(localId, plugin);
+    }
+
+    inline RE::TESForm* LookupFormChecked(RE::TESDataHandler* dataHandler, RE::FormID localId, const std::string& plugin)
+    {
+        if (IsOverflowingLightFormID(dataHandler, localId, plugin)) return nullptr;
+        return dataHandler->LookupForm(localId, plugin);
+    }
+
+    template <class T>
+    inline T* LookupFormChecked(RE::TESDataHandler* dataHandler, RE::FormID localId, const std::string& plugin)
+    {
+        auto* form = LookupFormChecked(dataHandler, localId, plugin);
+        return form ? form->As<T>() : nullptr;
+    }
+
     // Resolve the plugin index, not the actor. Placed references need not exist
     // in the form map at kDataLoaded; the same ID works when their cells load.
     inline RE::FormID ActorRuntimeID(RE::FormID localId, const std::string& plugin)
@@ -25,6 +53,7 @@ namespace Tailor::Persistence
         if (plugin.empty()) throw std::invalid_argument("missing actor plugin");
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
         if (!dataHandler) throw std::runtime_error("TESDataHandler unavailable");
+        if (IsOverflowingLightFormID(dataHandler, localId, plugin)) return 0;
         const auto id = dataHandler->LookupFormID(localId, plugin);
         // A 24-bit ID in a plugin the game now loads as light: the plugin was compacted and flagged light since the
         // row was saved, so the ID is gone from it. Zero, as for a plugin that isn't loaded, keeps the row dormant

@@ -30,7 +30,10 @@ namespace Tailor::Hotkey
         _useModifier = (modifierScan != 0);
         _modifierVK = 0;
         if (_useModifier) {
-            _modifierVK = MapVirtualKeyA(modifierScan, MAPVK_VSC_TO_VK);
+            // DirectInput uses bit 0x80 for extended keys (Right Ctrl 0x9D, Right Alt 0xB8), while
+            // MapVirtualKeyA expects Win32's 0xE000 extended prefix.
+            const std::uint32_t winScan = (modifierScan & 0x80u) ? (0xE000u | (modifierScan & 0x7Fu)) : modifierScan;
+            _modifierVK = MapVirtualKeyA(winScan, MAPVK_VSC_TO_VK);
             if (_modifierVK == 0) {
                 logger::warn("Hotkey: Could not map modifier scan code 0x{:02X} to VK, modifier disabled", modifierScan);
                 _useModifier = false;

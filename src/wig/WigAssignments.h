@@ -113,6 +113,7 @@ public:
     WigEntry GetSituationWig(RE::FormID actorFormId, OutfitSituation situation) const;
     const WigSituationalAssignment* GetSituationalAssignment(RE::FormID actorFormId) const;
     std::unordered_map<RE::FormID, WigSituationalAssignment> GetAllSituational() const;
+    void CollectSituationActors(std::unordered_set<RE::FormID>& out) const;
     void LoadSituations();
     void SaveSituations() const;
     // Rows saved before the assigned wig was kept: once both files load in full, a worn wig that isn't

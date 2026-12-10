@@ -11,7 +11,7 @@
     const t = (key, values) => T.strings.t(key, values);
     const TAU = 2 * Math.PI, HOLD_RATE = Math.PI / 3, KEY_STEP = Math.PI / 36, MIN_PREVIEW = 120;
     const round = v => Math.round(v * 10000) / 10000;
-    let lastSent = '', sequence = 0, hold = null, pending = 0, flushQueued = false;
+    let lastSent = '', sequence = 0, hold = null, pending = 0, flushQueued = false, stopDrag = () => {};
 
     const zone = () => document.getElementById('stage-clear');
     function report() {
@@ -67,8 +67,10 @@
             lastX = e.clientX;
         });
         const end = () => { lastX = null; id = null; app.state.rotating = false; };
+        stopDrag = end;
         z.addEventListener('pointerup', end);
         z.addEventListener('pointercancel', end);
+        z.addEventListener('lostpointercapture', end);
     }
 
     // ── The zone's content after each render ──────────────────────────────
@@ -84,6 +86,7 @@
     function renderStage(s) {
         const z = zone();
         if (!z) return;
+        stopHold();
         z.querySelectorAll('.rotate, .rotate-reset, .stage-hint, .stage-status').forEach(el => el.remove());
         const target = app.model(s.wigs ? 'wiggySetTarget' : 'tailorSetTarget') || {};
         const state = app.model('tailorSetPreviewState') || {};
@@ -99,6 +102,9 @@
 
     app.on('render', s => { renderStage(s); report(); });
     if (F.onFit) F.onFit(() => { if (app.ready) report(); });
+    const stopAll = () => { stopHold(); stopDrag(); };
+    for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, stopAll);
+    if (T.bridge && T.bridge.on) T.bridge.on('tailorShowPanel', stopAll);
     const z = zone();
     if (z) drag(z);
     T.preview = { report, rotateTo, rotateBy, wrap, framed, sequence: () => sequence };

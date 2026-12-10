@@ -21,6 +21,7 @@
     let nameField = null, saveButton = null, takenNote = null;
 
     function save(s, B) {
+        if (!canSave(s, B, B.get('tailorSetOutfits') || [])) return;
         const name = T.text.trim(nameField ? nameField.effectiveName() : s.name);
         const ids = [...s.categoryIds];
         const payload = { name, categoryIds: ids, categoryId: ids[0], sex: s.outfitSex, items: s.items };
@@ -45,6 +46,7 @@
         const taken = !T.text.blank(name) && T.text.outfitNameTaken(outfits, name, s.editId);
         if (takenNote) { takenNote.hidden = !taken; takenNote.textContent = taken ? t('error.outfitNameTaken', { name: T.text.trim(name) }) : ''; }
         if (saveButton) saveButton.enable(canSave(s, B, outfits));
+        if (app.refreshPrompts) app.refreshPrompts();
     }
 
     function renderBrowser(s, B, left) {
@@ -88,7 +90,15 @@
             } });
         left.append(chooser || ui.h('p', { class: 'note source-note', text: t('note.packTake') }));
         left.append(ui.eyebrow(t(pack ? 'label.inYourPack' : 'label.availableArmor')));
-        const search = ui.field({ placeholder: t(pack ? 'placeholder.searchPack' : 'placeholder.searchItems'), icon: 'search', value: s.search, cls: 'f-search', oninput: v => { s.search = v; renderRows(); } });
+        let searchTimer = 0;
+        const box = ui.h('div', { class: 'armor-rows' });
+        const armorsCount = () => (pack ? (packed || []) : armorData.plugin === s.selectedPlugin && s.selectedPlugin ? (armorData.armors || []) : []).length;
+        const scheduleSearch = () => {
+            clearTimeout(searchTimer);
+            if (armorsCount() <= 50) renderRows();
+            else searchTimer = setTimeout(() => { if (box.isConnected) renderRows(); }, 90);
+        };
+        const search = ui.field({ placeholder: t(pack ? 'placeholder.searchPack' : 'placeholder.searchItems'), icon: 'search', value: s.search, cls: 'f-search', oninput: v => { s.search = v; scheduleSearch(); } });
         left.append(search);
         // The half-width tabs sit off the column's centre line, where the pad's ring, moving between the full-width
         // controls, passes them by (or leaves for the strip): the name above and the control below point at the active
@@ -101,7 +111,6 @@
         for (const b of tabs.children) { b.setAttribute('data-ml-up', 'create:name'); b.setAttribute('data-ml-down', belowId); }
         tabs.children[0].setAttribute('data-ml-right', 'source:pack');
         tabs.children[1].setAttribute('data-ml-left', 'source:mods');
-        const box = ui.h('div', { class: 'armor-rows' });
         left.append(box);
         // One click listener for the box's life; renderRows only swaps the rows it reads.
         let items = [];

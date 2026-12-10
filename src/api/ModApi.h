@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -9,12 +10,14 @@ namespace RE
 {
     class Actor;
     class BGSKeyword;
+    class TESFaction;
     class TESObjectARMO;
 }
 
 namespace TailorAPI
 {
     class ITailorInterface1;
+    class ITailorInterface2;
     class ITailorListener1;
 }
 
@@ -30,12 +33,13 @@ namespace TailorAPI
 // them between their locks, which a change from another thread could leave dangling. Library changes save
 // the JSON files and refresh an open Tailor on the game thread. The functions that take an RE::Actor*
 // (GetOutfit, GetSituation, HasSituation, the OverrideWith functions, HasOutfitOverride, ClearOutfitOverride
-// and EvaluateOutfit) read the game's and Tailor's unlocked state and must run on the game thread too. The
+// and EvaluateOutfit) read the game's and Tailor's unlocked state and must run on the game thread too, as do the
+// six situation rule functions (SetSituationCategory through GetFactionSituationCategory). The
 // Papyrus natives all do: they are not callable from tasklets, so the VM runs them in step with the game
 // thread. The change events and their listeners live on the game thread too.
 namespace Tailor::Api
 {
-    // The version of this interface: 1.0.
+    // The version of this interface: 1.1.
     float GetApiVersion();
 
     // Whether an outfit of this name exists.
@@ -111,6 +115,36 @@ namespace Tailor::Api
     // False for anyone else.
     bool EvaluateOutfit(RE::Actor* actor);
 
+    // Situation category rules (1.1): a mod gives an NPC, or every NPC in a faction, a category for a situation, until
+    // it lets go. Situations are named as for HasSituation; categories as for OverrideWithCategory. Kept per save. The
+    // setters replace an earlier rule for the same NPC (or faction) and situation, whichever mod set it. Game thread
+    // only. The getters read the store and nothing else: an NPC's own rule, not a faction's, not a fallback.
+
+    // False for a None actor, the player, a child, the dead or a creature, a name that isn't a situation, a category
+    // that doesn't exist, or one with no outfit that fits the NPC's sex now. Dresses a loaded NPC from the next frame.
+    bool SetSituationCategory(RE::Actor* actor, std::string_view situation, std::string_view category);
+    // A situation of "" clears every situation. False when there was nothing to clear. An NPC whose last rule goes is
+    // dressed by their usual rules, or gets their own outfit back.
+    bool ClearSituationCategory(RE::Actor* actor, std::string_view situation);
+    // The category's name as Tailor shows it; "" for none.
+    std::string GetSituationCategory(RE::Actor* actor, std::string_view situation);
+    // False for a None faction, a name that isn't a situation or a category that doesn't exist. Can't check sex: an NPC
+    // no outfit fits is skipped when the rule is resolved. The loaded members are re-dressed within a scan.
+    bool SetFactionSituationCategory(RE::TESFaction* faction, std::string_view situation, std::string_view category);
+    // A situation of "" clears every situation. False when there was nothing to clear.
+    bool ClearFactionSituationCategory(RE::TESFaction* faction, std::string_view situation);
+    std::string GetFactionSituationCategory(RE::TESFaction* faction, std::string_view situation);
+
+    // An NPC lost their last situation rule (cleared, their faction's rule cleared, they left the faction, its
+    // category deleted): someone Tailor still dresses (an override, an assignment, rules, a faction match) is dressed
+    // again by their usual rules; anyone else whom Tailor dressed (the rules' dressed mark, or an applied outfit) gets
+    // their own outfit back, now or when they next load; anyone else is only forgotten (Tailor::Api::DecideRuleRelease).
+    // Each dress goes a step after the ones queued before it (NextRuleDelay). Game thread only.
+    void QueueRuleRelease(RE::Actor* actor);
+    // The delay for the next of the rules' re-dresses and releases, so those queued together go 50 ms apart
+    // (Tailor::Api::RuleStagger). Game thread only.
+    std::chrono::milliseconds NextRuleDelay();
+
     // Change events, sent at the end of the situation poll (actorIds: the NPCs it polled) to Papyrus as SKSE
     // mod events and to the C++ listeners. Watched: the player, the NPCs Tailor dresses, anyone with an
     // override, and anyone watched since the last load or new game whose form the game still holds, while
@@ -132,4 +166,6 @@ namespace Tailor::Api
 
     // The C++ interface version 1, which RequestTailorInterface(1) gives other SKSE plugins.
     TailorAPI::ITailorInterface1* Interface1();
+    // The C++ interface version 2 (API 1.1), which RequestTailorInterface(2) gives; the same object as Interface1().
+    TailorAPI::ITailorInterface2* Interface2();
 }

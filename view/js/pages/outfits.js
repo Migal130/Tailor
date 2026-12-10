@@ -11,7 +11,15 @@
     const SITUATIONS = ['adventuring', 'town', 'home', 'sleep', 'swimming', 'warm'];
     let list = null;
 
-    const collator = () => new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+    let cachedLang = '', cachedCollator = null;
+    const collator = () => {
+        const lang = document.documentElement.lang || 'en';
+        if (!cachedCollator || cachedLang !== lang) {
+            cachedLang = lang;
+            cachedCollator = new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+        }
+        return cachedCollator;
+    };
     const byName = (a, b) => collator().compare(a.name || '', b.name || '');
     // The target's sex is the card's first fact: the chip left the header so the name has the row, and the target
     // switch stands in the strip.
@@ -97,9 +105,11 @@
         const wearing = target.currentOutfit || (target.isPlayer ? t('label.ownGear') : t('label.defaultOutfit'));
         const outfit = (B.get('tailorSetOutfits') || []).find(o => o.name === target.currentOutfit);
         const wig = (B.get('wiggySetTarget') || {}).currentWig || t('label.defaultHair');
-        const worn = outfit && outfit.hasEnchanted ? ui.h('span', { class: 'with-mark', title: wearing }, T.icons.art('enchanted', 20), ui.h('span', { class: 'magic', text: wearing })) : wearing;
+        const hasEnchanted = outfit ? !!outfit.hasEnchanted : !!target.currentOutfitHasEnchanted;
+        const armorRating = outfit ? (outfit.armorRating || 0) : (target.currentOutfitArmorRating || 0);
+        const worn = hasEnchanted ? ui.h('span', { class: 'with-mark', title: wearing }, T.icons.art('enchanted', 20), ui.h('span', { class: 'magic', text: wearing })) : wearing;
         const facts = ui.h('dl', { class: 'facts' }, sexFact(target), fact(t('label.wearing'), worn));
-        if (outfit && outfit.armorRating > 0) facts.append(fact(t('label.armor'), ui.rating(outfit.armorRating)));
+        if (armorRating > 0) facts.append(fact(t('label.armor'), ui.rating(armorRating)));
         facts.append(fact(t('label.hair'), wig));
         card.append(facts);
         // The plugin sends no situation data on open; the page asks for it on entering Outfits and on
@@ -150,7 +160,9 @@
         ui.hold(card, 'enter', riseAt, ui.RISE_MS);
         const outfitTarget = B.get('tailorSetTarget') || {};
         card.append(ui.nameplate({ name: target.name, art: T.icons.art(outfitTarget.isPlayer ? 'player' : 'npc', 28) }));
-        const color = B.get('wiggySetHairColor') || { isDefault: true };
+        const color = target.hasHairColor
+            ? { isDefault: false, r: target.hairColorR, g: target.hairColorG, b: target.hairColorB }
+            : { isDefault: true };
         card.append(ui.h('dl', { class: 'facts' }, sexFact(target),
             fact(t('label.wig'), target.currentWig || t('label.defaultHair')),
             fact(t('label.hairColor'), color.isDefault ? t('label.default') : t('label.rgb', { r: color.r, g: color.g, b: color.b }))));

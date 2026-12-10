@@ -21,6 +21,7 @@ public:
     // Hides the actor's `set` models, hiding them again after a model rebuild; `Set::None` shows what
     // was hidden on them. A change of set shows the old set's models before hiding the new one.
     void Update(RE::Actor* actor, Set set);
+    [[nodiscard]] bool IsHidingShield(RE::FormID actorId) const;
     // A preview starting on this actor shows their real look, weapons included.
     void Show(RE::FormID actorId);
     // Anyone not just updated (unloaded, dead, or no longer with situations) gets their weapons back.
@@ -42,6 +43,6 @@ private:
 
     // Every caller runs on the game thread (the poll, a preview's Begin, the load reset); the lock
     // only keeps the map consistent.
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
     std::unordered_map<RE::FormID, Hidden> _ledgers;
 };

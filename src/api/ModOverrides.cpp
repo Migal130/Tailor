@@ -3,6 +3,16 @@
 #include "api/ModApiPolicy.h"
 #include "outfit/OutfitStore.h"
 
+namespace
+{
+    bool ShouldPruneActor(RE::FormID actorId)
+    {
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorId);
+        if (!actor) return (actorId >> 24) == 0xFF;
+        return actor->IsDead() || actor->IsChild();
+    }
+}
+
 ModOverrides& ModOverrides::GetSingleton()
 {
     static ModOverrides singleton;
@@ -65,6 +75,23 @@ std::vector<RE::FormID> ModOverrides::ForgetOutfit(int outfitId)
     return forgotten;
 }
 
+void ModOverrides::Prune()
+{
+    std::vector<RE::FormID> actors;
+    {
+        std::scoped_lock lock(_mutex);
+        actors.reserve(_overrides.size());
+        for (const auto& [actor, entry] : _overrides) actors.push_back(actor);
+    }
+    std::vector<RE::FormID> stale;
+    for (const auto actor : actors) {
+        if (ShouldPruneActor(actor)) stale.push_back(actor);
+    }
+    if (stale.empty()) return;
+    std::scoped_lock lock(_mutex);
+    for (const auto actor : stale) _overrides.erase(actor);
+}
+
 std::string ModOverrides::Save() const
 {
     std::vector<Tailor::Api::OverrideEntry> entries;
@@ -73,6 +100,7 @@ std::string ModOverrides::Save() const
         entries.reserve(_overrides.size());
         for (const auto& [actor, entry] : _overrides) entries.push_back({actor, entry.outfit, entry.situation});
     }
+    std::erase_if(entries, [](const Tailor::Api::OverrideEntry& entry) { return ShouldPruneActor(entry.actor); });
     return Tailor::Api::EncodeOverrides(entries);
 }
 
@@ -84,7 +112,8 @@ void ModOverrides::Load(std::string_view payload, const SKSE::SerializationInter
     std::unordered_map<RE::FormID, Override> loaded;
     for (const auto& entry : entries) {
         RE::FormID actor = 0;
-        if (!serialization->ResolveFormID(entry.actor, actor) || !OutfitStore::GetSingleton().GetOutfitCopy(entry.outfit)) {
+        if (!serialization->ResolveFormID(entry.actor, actor) || !OutfitStore::GetSingleton().GetOutfitCopy(entry.outfit) ||
+            ShouldPruneActor(actor)) {
             ++skipped;
             continue;
         }

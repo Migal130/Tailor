@@ -64,6 +64,8 @@ namespace Tailor::Player
         // The worn outfit's pieces when Tailor dressed the player in it; empty in Own Gear. A load
         // compares them with the outfit, which another save may have edited since.
         std::vector<PieceKey> wornOutfitPieces;
+        // True only in a co-save taken while a player preview was open, so loading forces a redress.
+        bool previewActive = false;
     };
 
     // Whether an outfit's pieces changed since Tailor dressed the player in it, compared as sets.

@@ -16,7 +16,7 @@
     ];
     const app = {
         state: R.initialState(), ready: false, pages, settings: {},
-        registerPage, navigate, setState, render, back, startCycle, edit, confirmCycle, confirm, prompt, toast, emit, on, header, forgetScroll, reveal, focusIdentity, restoreFocus, setScale,
+        registerPage, navigate, setState, render, refreshPrompts: renderPrompts, back, startCycle, edit, confirmCycle, confirm, prompt, toast, emit, on, header, forgetScroll, reveal, focusIdentity, restoreFocus, setScale,
         model: topic => B.get(topic), switchBusy, openGeneration, glyph, input: () => document.documentElement.dataset.mlInput === 'gamepad' && T.pad && T.pad.navigation() ? 'gamepad' : 'keyboard'
     };
     T.app = app;
@@ -53,7 +53,12 @@
             if (result !== 'close') { enter(); render(); }
         });
     }
-    function startCycle(category, situation) { leavePage(); R.startCycle(app.state, category, situation || 0, app.state.wigs, emit); enter(); render(); }
+    function startCycle(category, situation) {
+        leavePage();
+        B.drop(app.state.wigs ? 'wiggySetCycleState' : 'tailorSetCycleState');
+        R.startCycle(app.state, category, situation || 0, app.state.wigs, emit);
+        enter(); render();
+    }
     function edit(id) { leavePage(); R.edit(app.state, id, emit); enter(); render(); }
     function confirmCycle() {
         const data = B.get(app.state.wigs ? 'wiggySetCycleState' : 'tailorSetCycleState') || {};
@@ -348,10 +353,15 @@
 
     // ── Topics ────────────────────────────────────────────────────────────
     const ctx = { confirm };
-    let language = '', openTimer = null, lastTarget = null;
+    let language = '', openTimer = null, lastTarget = null, opening = false;
     const OPEN_SEQUENCE_MS = 1200;   // the longest entrance ends at 220 + 450 + 480 ms (pages.css)
     function onPublish(topic, value) {
+        if (topic === 'tailorSetPreviewOpenGeneration') {
+            opening = true;
+            return;
+        }
         if (topic === 'tailorShowPanel') {
+            opening = false;
             app.state = R.initialState();
             B.consumeAll();
             // A new open starts clean: whatever the last one left (a modal, a menu, a toast) goes, and the
@@ -380,6 +390,7 @@
             if (typeof value.uiScale === 'number' && value.uiScale !== F.scale()) F.setScale(value.uiScale);
             document.documentElement.classList.toggle('perf', !!value.performanceMode);   // Performance mode: no animations, transitions or sparks
         }
+        if (opening) return;
         const before = app.state.page + '/' + app.state.wigs;
         const result = R.onTopic(app.state, topic, value, emit, ctx);
         showResult(result);

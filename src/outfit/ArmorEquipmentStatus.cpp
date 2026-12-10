@@ -21,14 +21,16 @@ namespace Tailor::Outfits
         if (sex != RE::SEX::kMale && sex != RE::SEX::kFemale) return result;
         const auto biped = actor->GetBiped(false);
         auto* root = actor->Get3D(false);
+        bool anyModel = false;
         std::size_t required = 0, attached = 0, visible = 0;
         for (auto* addon : armor->armorAddons) {
-            if (!addon || !addon->IsValidRace(npc->GetRace())) continue;
-            const auto* model = addon->bipedModels[static_cast<std::size_t>(sex)].GetModel();
+            if (!addon) continue;
+            const auto* maleModel = addon->bipedModels[static_cast<std::size_t>(RE::SEX::kMale)].GetModel();
+            const auto* femaleModel = addon->bipedModels[static_cast<std::size_t>(RE::SEX::kFemale)].GetModel();
+            anyModel |= (maleModel && *maleModel) || (femaleModel && *femaleModel);
+            if (!addon->IsValidRace(npc->GetRace())) continue;
             // A female body shows the male model when hers is blank, as vanilla shields rely on (FitsBody agrees).
-            if ((!model || !*model) && sex == RE::SEX::kFemale) {
-                model = addon->bipedModels[static_cast<std::size_t>(RE::SEX::kMale)].GetModel();
-            }
+            const auto* model = sex == RE::SEX::kMale ? maleModel : ((femaleModel && *femaleModel) ? femaleModel : maleModel);
             if (!model || !*model) continue;
             result.compatibleModel = true;
             ++required;
@@ -52,6 +54,13 @@ namespace Tailor::Outfits
             }
             attached += addonAttached;
             visible += addonVisible;
+        }
+        if (required == 0 && !anyModel) {
+            // Matches FitsBody: model-less armors (rings, invisible-slot heel/SMP/effect pieces) have no 3D attachment.
+            result.compatibleModel = true;
+            result.attached = result.worn;
+            result.graphVisible = result.worn;
+            return result;
         }
         result.attached = required > 0 && attached == required;
         result.graphVisible = required > 0 && visible == required;

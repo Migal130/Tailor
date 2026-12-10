@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "outfit/OutfitArmorType.h"
@@ -74,9 +75,13 @@ struct SituationalAssignment {
     // would be in out of bed; Warm without one (Warm itself, or Warm as `besidesSleep`) to
     // `location`, the situation by location beneath it; Home without one to Town; then the Adventuring outfit and
     // the regular outfit. Each slot is tried once. The saved slots never change.
-    template <class RandomResolver, class AdventuringFilter, class WearableFilter>
+    // Rules: at each situational link (the chain's first four entries) `actorRule` is asked before
+    // the slot and `factionRule` after it; each returns an outfit the NPC can wear, or 0, and is
+    // not filtered again. The closing Adventuring catch-all asks only the slot, so a rule never
+    // answers it; Adventuring reached earlier in the chain is a situational link like any other.
+    template <class RandomResolver, class AdventuringFilter, class WearableFilter, class ActorRule, class FactionRule>
     int ResolveOutfit(OutfitSituation situation, RandomResolver&& resolveRandom, AdventuringFilter&& allowed, WearableFilter&& wearable,
-        OutfitSituation besidesSleep = OutfitSituation::Adventuring, OutfitSituation location = OutfitSituation::Adventuring) const {
+        OutfitSituation besidesSleep, OutfitSituation location, ActorRule&& actorRule, FactionRule&& factionRule) const {
         auto resolveSlot = [&](OutfitSituation slot) {
             const int selected = GetRandomFlag(slot) ? resolveRandom(slot) : GetSlot(slot);
             if (selected <= 0 || !wearable(selected)) return 0;
@@ -88,9 +93,23 @@ struct SituationalAssignment {
         const OutfitSituation chain[] = {situation, next, beneathWarm, afterHome, OutfitSituation::Adventuring};
         for (std::size_t i = 0; i < std::size(chain); ++i) {
             if (std::find(chain, chain + i, chain[i]) != chain + i) continue;
+            const bool situational = i < std::size(chain) - 1;
+            if (situational) {
+                if (const int selected = actorRule(chain[i]); selected > 0) return selected;
+            }
             if (const int selected = resolveSlot(chain[i]); selected > 0) return selected;
+            if (situational) {
+                if (const int selected = factionRule(chain[i]); selected > 0) return selected;
+            }
         }
         return outfitId > 0 && wearable(outfitId) ? outfitId : 0;
+    }
+
+    template <class RandomResolver, class AdventuringFilter, class WearableFilter>
+    int ResolveOutfit(OutfitSituation situation, RandomResolver&& resolveRandom, AdventuringFilter&& allowed, WearableFilter&& wearable,
+        OutfitSituation besidesSleep = OutfitSituation::Adventuring, OutfitSituation location = OutfitSituation::Adventuring) const {
+        return ResolveOutfit(situation, resolveRandom, allowed, wearable, besidesSleep, location,
+            [](OutfitSituation) { return 0; }, [](OutfitSituation) { return 0; });
     }
 
     template <class RandomResolver, class AdventuringFilter>
@@ -197,6 +216,8 @@ public:
     // Active NPC assignments only; preference-only NPCs must not enter equipment/OBody
     // work, and neither does the player, whose outfits are dressed through the inventory.
     std::unordered_map<RE::FormID, SituationalAssignment> GetAll() const;
+    void CollectSituationActors(std::unordered_set<RE::FormID>& out) const;
+    void CollectOutfitActors(std::unordered_set<RE::FormID>& out) const;
 
     // The player's row lives here like any NPC's, so every shared flow reads it, but
     // each save's co-save holds it, never assignments.json.

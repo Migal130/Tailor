@@ -119,16 +119,23 @@ their library, ask which outfit someone wears and which situation they are in,
 and dress anyone in a Tailor outfit until the mod lets go (an override). The
 work happens in Tailor's DLL, and there are two ways in, over the same code:
 
-- **Papyrus:** the script `Tailor`, 26 `Global Native` functions. No ESP, no
+- **Papyrus:** the script `Tailor`, 32 `Global Native` functions (26 from 3.0, six from 1.1). No ESP, no
   master and nothing to attach.
 - **C++:** `ITailorInterface1` for SKSE plugins, the same functions through
-  `RequestInterface1()`, plus a listener for the change events.
+  `RequestInterface1()`, plus a listener for the change events; the 1.1 functions
+  are in `ITailorInterface2`, through `RequestInterface2()`.
 
-**Requires Tailor 3.0 or newer.** The API version is **1.0**, and each function
-names the API version it needs. The Papyrus reference below says what the
+**Requires Tailor 3.0 or newer** (the situation category rules need Tailor
+4.1.0 or newer). The API version is **1.1**, and each function names
+the API version it needs. The Papyrus reference below says what the
 documentation inside [`Tailor.psc`](../../papyrus/Source/Scripts/Tailor.psc)
 says, and the second half of [`TailorAPI.h`](TailorAPI.h) documents the C++
 functions in the same words.
+
+| API version | Adds | C++ interface |
+|---|---|---|
+| 1.0 | The 26 functions of Tailor 3.0. | `ITailorInterface1` |
+| 1.1 | Situation category rules: six functions, `SetSituationCategory` to `GetFactionSituationCategory`. | `ITailorInterface2` (derived from `ITailorInterface1`) |
 
 ### Using it from Papyrus
 
@@ -235,6 +242,12 @@ afterwards), and each run clears any override on the player and the test NPC.
 | | `HasOutfitOverride` | Whether someone has an override. |
 | | `ClearOutfitOverride` | Ends someone's override. |
 | Utility | `EvaluateOutfit` | Makes Tailor decide someone's outfit again and dress them. |
+| Rules (1.1) | `SetSituationCategory` | Gives an NPC a category to dress from in a situation. |
+| | `ClearSituationCategory` | Ends an NPC's rule for a situation, or all of them. |
+| | `GetSituationCategory` | The category of an NPC's own rule for a situation. |
+| | `SetFactionSituationCategory` | The same rule for every NPC in a faction. |
+| | `ClearFactionSituationCategory` | Ends a faction's rule for a situation, or all of them. |
+| | `GetFactionSituationCategory` | The category of a faction's rule for a situation. |
 
 ### Version
 
@@ -583,7 +596,7 @@ Checks if the person has an override, set by any mod. True from the moment it is
 Bool Function ClearOutfitOverride(Actor akActor) Global Native
 ```
 
-Ends the person's override, whichever mod set it, and dresses them as Tailor normally would. The player wears their situation or regular outfit, or their own gear when they have neither; an NPC with an outfit assignment (a regular outfit or situation outfits) wears it; any other NPC, one with only wigs in Tailor included, gets their own outfit back and keeps their wig.
+Ends the person's override, whichever mod set it, and dresses them as Tailor normally would. The player wears their situation or regular outfit, or their own gear when they have neither; an NPC with an outfit assignment (a regular outfit or situation outfits) wears it; an NPC a mod's situation rules dress (1.1) is dressed by them, and gets their own outfit back where no rule answers; any other NPC, one with only wigs in Tailor included, gets their own outfit back and keeps their wig.
 
 - **Needs:** API version 1.0
 - `akActor`: the person, the player or an NPC
@@ -597,11 +610,140 @@ Ends the person's override, whichever mod set it, and dresses them as Tailor nor
 Bool Function EvaluateOutfit(Actor akActor) Global Native
 ```
 
-Makes Tailor decide the person's outfit again and dress them, from the next frame on, as it does when their situation changes; use it after changing something Tailor's choice depends on. Works for the player, and for an NPC Tailor dresses (an outfit assignment or situation wigs) or one with an override; an NPC who isn't loaded is dressed when they load.
+Makes Tailor decide the person's outfit again and dress them, from the next frame on, as it does when their situation changes; use it after changing something Tailor's choice depends on. Works for the player, and for an NPC Tailor dresses (an outfit assignment, situation wigs, or a mod's situation rules from 1.1) or one with an override; an NPC who isn't loaded is dressed when they load.
 
 - **Needs:** API version 1.0
 - `akActor`: the person, the player or an NPC
-- **Returns:** true when accepted; false when akActor is None or a child, or the NPC has no override, no outfit assignment and no situation wigs (a Hair Dresser wig or hair color alone doesn't count)
+- **Returns:** true when accepted; false when akActor is None or a child, or the NPC has no override, no outfit assignment, no situation wigs and no situation rule dressing them (a Hair Dresser wig or hair color alone doesn't count)
+
+### Situation category rules (1.1)
+
+An override dresses someone in one outfit, picked once, and situations never
+replace it. A rule says something else: "in this situation, this NPC (or every
+NPC in this faction) wears a random outfit from this category". It follows
+Tailor's own situation order, dresses NPCs the player never set up in Tailor,
+and lasts until your mod clears it. Papyrus and C++ get the same six functions.
+Rules are for NPCs: never the player, a child, the dead or a creature.
+
+```papyrus
+Bool Function SetSituationCategory(Actor akActor, String asSituation, String asCategory) Global Native
+Bool Function ClearSituationCategory(Actor akActor, String asSituation = "") Global Native
+String Function GetSituationCategory(Actor akActor, String asSituation) Global Native
+Bool Function SetFactionSituationCategory(Faction akFaction, String asSituation, String asCategory) Global Native
+Bool Function ClearFactionSituationCategory(Faction akFaction, String asSituation = "") Global Native
+String Function GetFactionSituationCategory(Faction akFaction, String asSituation) Global Native
+```
+
+- **Needs:** API version 1.1. A faction is passed in by your script (a property),
+  so nothing else is required: no SPID, no other plugin.
+- `asSituation`: "adventuring", "town", "home", "sleep", "swimming" or "warm"
+  (any capitals). `asCategory`: the category's name as Tailor shows it (an armor
+  type, a situation pool or a custom category).
+- **Set (one NPC)** returns false when `akActor` is None, the player, dead, a
+  child or a creature, the situation isn't one, the category doesn't exist, or no
+  outfit in it fits the NPC's sex now. **Set (faction)** returns false when the
+  faction is None, the situation isn't one, or the category doesn't exist; it
+  can't check sex, so an NPC no outfit fits is left as they are.
+- **Clear** returns true when a rule was cleared and false when there was none;
+  `""` (the default) clears every rule of that NPC or faction. Clearing ends the
+  rule whichever mod set it. An NPC whose last rule goes is dressed by their usual
+  rules (an override, the player's choices in Tailor), or, if a rule's outfit was
+  on them, gets their own outfit back; an NPC no rule ever dressed is left as they
+  are, with no equip. Several NPCs let go at once are dressed 50 ms apart.
+- **Get** returns what the setter stored and nothing worked out: the NPC's own
+  rule's category (not a faction's, not a fallback, not whether the player's
+  choice hides it), or the faction's. `""` when there is none.
+- **Replacing.** A setter replaces an earlier rule for the same NPC (or faction)
+  and situation, whichever mod set it. An NPC can have a rule for each situation.
+- Every rejection writes one `Tailor API:` line to `SKSE\Tailor.log`.
+
+**Who wins.** At each link of Tailor's situation order (the situation, Sleep's
+fallback, the situation beneath Warm, Home to Town), Tailor asks in this order:
+
+1. the NPC's own rule for that situation;
+2. the player's own choice for it in Tailor (a fixed outfit or Random, with the
+   armor-type filter on Adventuring, as before);
+3. the newest faction rule for it that the NPC matches and whose category has an
+   outfit the NPC can wear (an older matching rule answers when the newest has
+   none).
+
+The first answer ends the walk. The player's regular outfit (Set outfit) answers
+only after every link, so a faction rule beats it in the situations it covers: a
+follower with a regular outfit wears a faction's Home category at home and the
+regular outfit elsewhere. An override from the 3.0 functions beats all of this,
+except that a fight wears an Adventuring rule's outfit, as it wears an
+Adventuring outfit. Where nothing answers Home, a Town rule covers it, as the
+player's own Town outfit does. Rules never answer the closing Adventuring
+catch-all that lets a player's Adventuring outfit cover every situation, so an
+NPC with only rules wears their own clothes wherever no rule's situation applies.
+
+**Picking.** A random outfit from the category that fits the NPC's sex, with no
+armor-type filter (you chose the category on purpose), picked once per game day
+for each NPC and situation and kept until the next day or until the pick leaves
+the category. Rules keep their own daily pick, apart from the player's Random.
+A category with no outfit the NPC can wear leaves that link unanswered, and the
+rule stays.
+
+**Faction rules.** Tailor scans the high-process actors about once a second and
+dresses the ones in a faction that has a rule, so an NPC added with
+`AddToFaction` or released with `RemoveFromFaction` is noticed within about a
+second. Setting or clearing a faction rule re-evaluates every matched NPC, 50 ms
+apart; an NPC who has only just loaded is dressed after the short settle every
+arriving NPC gets. Only NPCs Tailor can dress match: never the player, a child,
+the dead or a creature, whatever factions they are in. An NPC Tailor never dressed
+who stops matching, or for whom no link answers, is not re-equipped. Tailor
+remembers in the save who wears a rule's outfit until their own outfit is back
+on, so an NPC who stops matching while away, or whose rule or faction is gone at
+a load, gets their own outfit back when they next load.
+
+**Shared NPC records.** Tailor dresses an NPC through their base record, and
+actors placed from the same NPC record share one. A faction rule dresses only one
+actor per shared record (the lowest FormID), and none while another actor of that
+record is managed by Tailor. Tailor logs this once per record per session. A
+rule on one NPC is accepted on any valid target, as overrides are.
+
+**The player's own choices.** In Tailor, for the NPC being edited: confirming,
+clearing or toggling Random for a situation clears that NPC's own rule for that
+situation; Clear all situations, Reset outfit and Set outfit clear all of that
+NPC's own rules. When that was their last rule and Tailor keeps no outfit for
+them, they are let go as when a mod clears it. Faction rules are never cleared
+from Tailor's screens: the player's choice simply outranks them, and clearing it
+lets the rule answer again.
+Deleting a category drops every rule that uses it and re-dresses the NPCs
+affected. Renaming it keeps them.
+
+**Saving.** Rules are kept per save in the co-save, never in Tailor's JSON files,
+so they never reach other saves or the player's library. A rule whose NPC,
+faction or category no longer resolves at load is dropped with one log line, and
+the NPCs it dressed get their own outfit back when they next load.
+
+**Uninstalling your mod.** Only rules that name your mod's own NPCs or factions
+go with it. A rule on a vanilla faction, a vanilla NPC or another mod's NPC,
+with a category that still exists (an armor type, a situation pool or a custom
+category the player keeps), still resolves, so it stays in that save and keeps
+dressing those NPCs after your mod is gone. The player can end an NPC's own rule
+in Tailor's screens (by setting or clearing that situation), but has no way to
+clear a faction rule. If your mod sets rules on anything it doesn't own, clear
+them before it is removed, for example from an uninstall option in your MCM.
+
+**Effects on 3.0 functions.** `HasSituation` counts a rule as a choice, so it is
+true for an NPC with a rule that answers that situation and an outfit they can
+wear. `OverrideWithSituation` takes the rule's pick the same way. Tailor's
+Situations page shows "Set by a mod: `category`" under a situation a rule answers.
+
+```papyrus
+Faction Property MyBanditFaction Auto
+Actor Property MyMage Auto
+
+Function Dress()
+    If Tailor.GetApiVersion() >= 1.1
+        ; the mage adventures and fights in a custom category, not in light armor
+        Tailor.SetSituationCategory(MyMage, "adventuring", "Battle Mage")
+        ; every member of the faction wears a category at home
+        Tailor.SetFactionSituationCategory(MyBanditFaction, "home", "Bandit Camp")
+    EndIf
+EndFunction
+```
 
 ### Events
 
@@ -719,8 +861,8 @@ EndEvent
 ### Using it from C++
 
 For SKSE plugins, Tailor exports `RequestTailorInterface(std::uint32_t version)`,
-which gives `ITailorInterface1*` for version 1 and nullptr for any other. The
-header wraps it:
+which gives `ITailorInterface1*` for version 1, `ITailorInterface2*` (API 1.1)
+for version 2 and nullptr for any other. The header wraps it:
 
 ```cpp
 #include "TailorAPI.h"
@@ -821,8 +963,13 @@ void UseIt(RE::Actor* actor)
   call `RemoveListener` before destroying it. One removed from inside a
   listener's function is not called again. Adding one twice, or nullptr, does
   nothing.
-- **Version 1 is frozen** once released. Later additions come as a new interface
-  version, and `GetApiVersion()` tells which API version the installed Tailor
+- **Interface 2 (API 1.1)** is derived from `ITailorInterface1`: get it with
+  `TailorAPI::RequestInterface2()` (nullptr when Tailor is older) and use it for
+  the six situation category rule functions, which take `RE::Actor*` and
+  `RE::TESFaction*`. The two getters hand the category name to a string callback
+  like `GetOutfit`. All six are game thread only.
+- **Version 1 is frozen** once released, and interface 1's functions have not
+  changed. Later additions come as a new interface version, and `GetApiVersion()` tells which API version the installed Tailor
   has.
 
 ## License

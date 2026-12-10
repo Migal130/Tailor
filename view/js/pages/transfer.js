@@ -32,7 +32,15 @@
     const CATEGORIES = [['', 'option.allBuiltIn'], ['adventuring', 'situation.adventuring'], ['town', 'situation.town'], ['home', 'situation.home'], ['sleep', 'situation.sleep'], ['swimming', 'situation.swimming'], ['warm', 'situation.warm']];
     const SEXES = [[null, 'option.allSexesLower'], [-1, 'option.unisex'], [1, 'option.female'], [0, 'option.male']];
     const sexTint = sex => sex === 1 ? 'rose' : sex === 0 ? 'steel' : undefined;
-    const collator = () => new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+    let cachedLang = '', cachedCollator = null;
+    const collator = () => {
+        const lang = document.documentElement.lang || 'en';
+        if (!cachedCollator || cachedLang !== lang) {
+            cachedLang = lang;
+            cachedCollator = new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+        }
+        return cachedCollator;
+    };
     const isArmorType = key => key === 'heavy' || key === 'light' || key === 'clothing';
     const chipLabel = key => isArmorType(key) ? t('option.' + key)
         : CATEGORIES.some(([k]) => k === key) ? t('situation.' + key) : key ? key[0].toUpperCase() + key.slice(1) : '';
@@ -87,7 +95,14 @@
             filter('f-sex', t('label.sex'), ui.select({ label: t(sex[1]), tint: sexTint(s.exportSex), disabled: locked, options: () => SEXES.map(([k, l]) => ({ value: k, label: t(l), tint: sexTint(k), selected: k === s.exportSex })),
                 onChange: v => { s.exportSex = v; app.forgetScroll(); app.render(); } }))));
         // Typing only swaps the rows, so the field keeps its focus and caret (and an IME its composition).
-        const search = ui.field({ placeholder: t('placeholder.searchByName'), icon: 'search', value: s.search, cls: 'f-search', oninput: v => { s.search = v; renderRows(); } });
+        let searchTimer = 0;
+        const box = ui.h('div', { class: 'export-rows' });
+        const scheduleSearch = () => {
+            clearTimeout(searchTimer);
+            if (outfits.length <= 50) renderRows();
+            else searchTimer = setTimeout(() => { if (box.isConnected) renderRows(); }, 90);
+        };
+        const search = ui.field({ placeholder: t('placeholder.searchByName'), icon: 'search', value: s.search, cls: 'f-search', oninput: v => { s.search = v; scheduleSearch(); } });
         search.input.disabled = locked;
         left.append(search);
 
@@ -97,7 +112,6 @@
         const clear = ui.button({ label: t('button.clearSelection'), cls: 'sm', onClick: () => { s.exportIds.clear(); refresh(); } });
         left.append(ui.h('div', { class: 'toolbar' }, selectAll, clear, tally));
 
-        const box = ui.h('div', { class: 'export-rows' });
         left.append(box);
         box.addEventListener('click', e => { const r = e.target.closest('.row'); if (r && !r.disabled && list && list.rows.has(r.dataset.id)) toggle(r._item.id); });
         const renderRows = () => {
@@ -133,6 +147,7 @@
             tally.textContent = t('label.selectedShown', { selected: s.exportIds.size, shown: shown.length });
             clear.enable(!locked && s.exportIds.size > 0);
             exportButton.enable(!locked && s.exportIds.size > 0);
+            if (app.refreshPrompts) app.refreshPrompts();
         }
         renderRows();
     }

@@ -134,6 +134,7 @@ Function RunAll()
 	TestLists()
 	TestSituations()
 	TestOverrides()
+	TestRules()
 	TestUtility()
 	Debug.Notification("Tailor API test: " + _met + " of " + _expected + " checks as expected, " + _calls + " calls (see the Papyrus log)")
 	Debug.Trace("[TailorApiTest] done: " + _met + " of " + _expected + " checks as expected, " + _calls + " calls")
@@ -334,6 +335,64 @@ Function TestOverridesOn(Actor akPerson, String asLabel)
 	ExpectBool("ClearOutfitOverride(" + asLabel + ")", Tailor.ClearOutfitOverride(akPerson), True)
 	ExpectBool("ClearOutfitOverride(" + asLabel + ") again", Tailor.ClearOutfitOverride(akPerson), False)
 	ExpectBool("HasOutfitOverride(" + asLabel + ") after clearing", Tailor.HasOutfitOverride(akPerson), False)
+EndFunction
+
+
+;  SITUATION CATEGORY RULES (API 1.1): Set, Clear and Get SituationCategory, and the same for a faction
+
+Function TestRules()
+	If Tailor.GetApiVersion() < 1.1
+		Debug.Trace("[TailorApiTest] Tailor.GetApiVersion() is below 1.1: the situation category rules are skipped")
+		Return
+	EndIf
+	Faction akFaction = Game.GetForm(0x0005C84E) as Faction   ; Skyrim.esm: CurrentFollowerFaction
+
+	; refusals, which need no NPC
+	ExpectBool("SetSituationCategory(None, home, " + CategoryName + ")", Tailor.SetSituationCategory(None, "home", CategoryName), False)
+	ExpectBool("SetSituationCategory(player, home, " + CategoryName + "), rules are for NPCs", Tailor.SetSituationCategory(Game.GetPlayer(), "home", CategoryName), False)
+	ExpectBool("ClearSituationCategory(None)", Tailor.ClearSituationCategory(None), False)
+	ExpectString("GetSituationCategory(None, home)", Tailor.GetSituationCategory(None, "home"), "")
+	ExpectBool("SetFactionSituationCategory(None, home, " + CategoryName + ")", Tailor.SetFactionSituationCategory(None, "home", CategoryName), False)
+	ExpectBool("ClearFactionSituationCategory(None)", Tailor.ClearFactionSituationCategory(None), False)
+	ExpectString("GetFactionSituationCategory(None, home)", Tailor.GetFactionSituationCategory(None, "home"), "")
+
+	If TestNpc
+		; start from nothing
+		Note("ClearSituationCategory(TestNpc), to start with none", BoolText(Tailor.ClearSituationCategory(TestNpc)))
+		ExpectBool("SetSituationCategory(TestNpc, shiny, " + CategoryName + ")", Tailor.SetSituationCategory(TestNpc, "shiny", CategoryName), False)
+		ExpectBool("SetSituationCategory(TestNpc, home, No Such Category)", Tailor.SetSituationCategory(TestNpc, "home", "No Such Category"), False)
+		ExpectString("GetSituationCategory(TestNpc, home) with none", Tailor.GetSituationCategory(TestNpc, "home"), "")
+		ExpectBool("ClearSituationCategory(TestNpc, home) with none", Tailor.ClearSituationCategory(TestNpc, "home"), False)
+
+		ExpectBool("SetSituationCategory(TestNpc, Home, " + CategoryName + ")", Tailor.SetSituationCategory(TestNpc, "Home", CategoryName), True)
+		ExpectString("GetSituationCategory(TestNpc, home)", Tailor.GetSituationCategory(TestNpc, "home"), CategoryName)
+		ExpectBool("SetSituationCategory(TestNpc, town, Town)", Tailor.SetSituationCategory(TestNpc, "town", "Town"), True)
+		ExpectString("GetSituationCategory(TestNpc, town)", Tailor.GetSituationCategory(TestNpc, "town"), "Town")
+		ExpectBool("ClearSituationCategory(TestNpc, shiny)", Tailor.ClearSituationCategory(TestNpc, "shiny"), False)
+		ExpectBool("ClearSituationCategory(TestNpc, town)", Tailor.ClearSituationCategory(TestNpc, "town"), True)
+		ExpectString("GetSituationCategory(TestNpc, town) after clearing", Tailor.GetSituationCategory(TestNpc, "town"), "")
+		ExpectString("GetSituationCategory(TestNpc, home) still set", Tailor.GetSituationCategory(TestNpc, "home"), CategoryName)
+		ExpectBool("ClearSituationCategory(TestNpc), all of them", Tailor.ClearSituationCategory(TestNpc), True)
+		ExpectBool("ClearSituationCategory(TestNpc) again", Tailor.ClearSituationCategory(TestNpc), False)
+		ExpectString("GetSituationCategory(TestNpc, home) after clearing all", Tailor.GetSituationCategory(TestNpc, "home"), "")
+	EndIf
+
+	If akFaction
+		Note("ClearFactionSituationCategory(follower faction), to start with none", BoolText(Tailor.ClearFactionSituationCategory(akFaction)))
+		ExpectBool("SetFactionSituationCategory(follower faction, shiny, " + CategoryName + ")", Tailor.SetFactionSituationCategory(akFaction, "shiny", CategoryName), False)
+		ExpectBool("SetFactionSituationCategory(follower faction, home, No Such Category)", Tailor.SetFactionSituationCategory(akFaction, "home", "No Such Category"), False)
+		ExpectBool("SetFactionSituationCategory(follower faction, home, " + CategoryName + ")", Tailor.SetFactionSituationCategory(akFaction, "home", CategoryName), True)
+		ExpectString("GetFactionSituationCategory(follower faction, home)", Tailor.GetFactionSituationCategory(akFaction, "home"), CategoryName)
+		ExpectString("GetFactionSituationCategory(follower faction, town) with none", Tailor.GetFactionSituationCategory(akFaction, "town"), "")
+		If TestNpc
+			; a faction rule is not the NPC's own: the getter reports the store, not what dresses them
+			ExpectString("GetSituationCategory(TestNpc, home) under a faction rule", Tailor.GetSituationCategory(TestNpc, "home"), "")
+		EndIf
+		ExpectBool("ClearFactionSituationCategory(follower faction, home)", Tailor.ClearFactionSituationCategory(akFaction, "home"), True)
+		ExpectBool("ClearFactionSituationCategory(follower faction) again", Tailor.ClearFactionSituationCategory(akFaction), False)
+	Else
+		Debug.Trace("[TailorApiTest] the follower faction was not found: the faction checks are skipped")
+	EndIf
 EndFunction
 
 

@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <set>
+#include <stdexcept>
 
 namespace
 {
@@ -61,37 +64,46 @@ namespace
         return result;
     }
     using Tailor::Persistence::WriteNew;
+    std::optional<std::string> ReadTextIfExists(const fs::path& path)
+    {
+        std::error_code error;
+        if (!fs::exists(path, error)) {
+            if (error) throw std::runtime_error("Could not inspect " + path.filename().string() + ": " + error.message());
+            return std::nullopt;
+        }
+        std::ifstream file(path);
+        if (!file.is_open()) throw std::runtime_error("Could not read " + path.filename().string() + " before import.");
+        std::string contents{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        if (file.bad()) throw std::runtime_error("Could not read " + path.filename().string() + " before import.");
+        return contents;
+    }
+
     void CommitFiles(const std::string& outfits, const std::string& library)
     {
-        // Prepare both files and exact backups before replacing either document.
-        // Append outfits first so interruption cannot invalidate existing memberships.
-        const auto stage = Root() / (".import-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        if (!fs::create_directory(stage)) throw std::runtime_error("Could not create the import staging folder.");
+        // Save outfits first via WriteJsonFile (preserving links and rename-refusal copy fallback),
+        // keeping the prior outfits.json buffer in memory so a failed library.json write rolls back cleanly.
         const auto outfitPath = Root() / "outfits.json";
         const auto libraryPath = Root() / "library.json";
-        bool replacedOutfits = false;
-        const bool hadOutfits = fs::exists(outfitPath);
-        try {
-            if (hadOutfits) fs::copy_file(outfitPath, stage / "outfits.backup");
-            if (fs::exists(libraryPath)) fs::copy_file(libraryPath, stage / "library.backup");
-            WriteNew(stage / "outfits.next", outfits);
-            WriteNew(stage / "library.next", library);
-            fs::rename(stage / "outfits.next", outfitPath);
-            replacedOutfits = true;
-            fs::rename(stage / "library.next", libraryPath);
-        } catch (...) {
-            if (replacedOutfits) {
-                std::error_code error;
-                if (hadOutfits) fs::rename(stage / "outfits.backup", outfitPath, error);
-                else fs::remove(outfitPath, error);
-                if (error) throw std::runtime_error("Import failed and automatic recovery failed. Original files are in " + stage.string());
-            }
-            std::error_code ignored;
-            fs::remove_all(stage, ignored);
-            throw;
+        const auto beforeOutfits = ReadTextIfExists(outfitPath);
+        std::string error;
+        if (!Tailor::Persistence::WriteJsonFile(outfitPath, outfits, error)) {
+            throw std::runtime_error("Could not save outfits.json: " + error);
         }
-        std::error_code ignored;
-        fs::remove_all(stage, ignored);
+        if (!Tailor::Persistence::WriteJsonFile(libraryPath, library, error)) {
+            if (beforeOutfits) {
+                std::string rollbackError;
+                if (!Tailor::Persistence::WriteJsonFile(outfitPath, *beforeOutfits, rollbackError)) {
+                    throw std::runtime_error("Import failed and automatic recovery failed: " + rollbackError);
+                }
+            } else {
+                std::error_code removeError;
+                fs::remove(outfitPath, removeError);
+                if (removeError) {
+                    throw std::runtime_error("Import failed and automatic recovery failed: " + removeError.message());
+                }
+            }
+            throw std::runtime_error("Could not save library.json: " + error);
+        }
     }
 }
 
@@ -280,6 +292,7 @@ nlohmann::json OutfitTransfer::Import(const std::string& filename)
         CommitFiles(OutfitStore::Serialize(outfits, nextId), OutfitLibrary::Serialize(categories, library._nextId));
         store._outfits.swap(outfits);
         store._nextId = nextId;
+        ++store._revision;
         library._categories.swap(categories);
     }
     return {{"ok", true}, {"operation", "import"}, {"file", filename}, {"added", added}, {"duplicates", duplicates}, {"skipped", skipped}};

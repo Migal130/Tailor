@@ -43,9 +43,13 @@ namespace
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
         if (!dataHandler) return nullptr;
 
-        const auto formId = static_cast<RE::FormID>(std::stoul(localId, nullptr, 16));
-        auto* form = dataHandler->LookupForm(formId, plugin);
-        return form ? form->As<RE::BGSOutfit>() : nullptr;
+        try {
+            const auto formId = Tailor::Persistence::ReadLocalFormID(localId);
+            return Tailor::Persistence::LookupFormChecked<RE::BGSOutfit>(dataHandler, formId, plugin);
+        } catch (const std::exception&) {
+            logger::warn("OutfitAssignments: ignoring malformed original outfit FormID '{}' for '{}'", localId, plugin);
+            return nullptr;
+        }
     }
 }
 
@@ -332,6 +336,22 @@ std::unordered_map<RE::FormID, SituationalAssignment> OutfitAssignments::GetAll(
             (!entry.second.HasOutfits() && !entry.second.restoreDefaultPending);
     });
     return active;
+}
+
+void OutfitAssignments::CollectSituationActors(std::unordered_set<RE::FormID>& out) const
+{
+    std::lock_guard lock(_mutex);
+    for (const auto& [id, assignment] : _assignments) {
+        if (id != Tailor::Player::kPlayerRef && assignment.HasAnySituation()) out.insert(id);
+    }
+}
+
+void OutfitAssignments::CollectOutfitActors(std::unordered_set<RE::FormID>& out) const
+{
+    std::lock_guard lock(_mutex);
+    for (const auto& [id, assignment] : _assignments) {
+        if (id != Tailor::Player::kPlayerRef && assignment.HasOutfits()) out.insert(id);
+    }
 }
 
 std::optional<SituationalAssignment> OutfitAssignments::ExportPlayer() const

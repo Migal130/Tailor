@@ -5,6 +5,8 @@
 #include "HotkeyPolicy.h"
 #include "keyhandler/HotkeyBinding.h"
 #include "TailorAPI.h"
+#include "api/ModApi.h"
+#include "api/SituationRules.h"
 
 #include "events/PowerHandler.h"
 #include "events/SituationHandler.h"
@@ -67,6 +69,15 @@ namespace
         return OutfitStore::GetSingleton().SaveAllowed() && OutfitLibrary::GetSingleton().SaveAllowed();
     }
 
+    // The player's choice cleared a mod's per-NPC rule for someone Tailor keeps no outfit for. Their last rule gone,
+    // the release decides (Tailor::Api::QueueRuleRelease): their usual rules dress them, or their own outfit comes
+    // back if a rule's was on; the rules left dress them otherwise.
+    void ReleaseOrRedress(RE::Actor* target)
+    {
+        if (!SituationRules::GetSingleton().HasActorRules(target->GetFormID())) Tailor::Api::QueueRuleRelease(target);
+        else SituationHandler::GetSingleton()->ForceApplyForSituation(target);
+    }
+
     constexpr std::string_view kLibraryReadOnly =
         "Outfits and categories can't be changed: Tailor couldn't fully read outfits.json or library.json. See Tailor.log.";
     constexpr std::string_view kAssignmentsReadOnly =
@@ -88,6 +99,15 @@ namespace
         TailorUI::GetSingleton().ShowLibraryProblem(kLibraryReadOnly);
         OutfitManager::GetSingleton().EndCreateOutfit();
     }
+
+    // Ends the editor preview when tailorSaveOutfit / tailorUpdateOutfit returns early or throws after leaving the
+    // screen, without duplicating explicit preview-exit calls along success paths.
+    struct EditorExitGuard {
+        bool dismissed = false;
+        ~EditorExitGuard() {
+            if (!dismissed) OutfitManager::GetSingleton().EndCreateOutfit();
+        }
+    };
 
     // One wig for wiggyAddWig. It is added when it is a wig the game has loaded, in a category the library has.
     // Anything else (a missing field, an unknown category, or a plugin name that matches no loaded plugin, which is
@@ -167,6 +187,15 @@ namespace
             }
         }
         return total / 100;  // armorRating is CK value * 100
+    }
+
+    bool OutfitHasEnchanted(const CustomOutfit& outfit)
+    {
+        for (const auto& item : outfit.items) {
+            if (item.crafted && !item.crafted->Empty() && !item.crafted->effects.empty()) return true;
+            if (auto* armor = item.Resolve(); armor && armor->formEnchanting) return true;
+        }
+        return false;
     }
 
     nlohmann::json GetArmorEnchantData(RE::TESObjectARMO* armor)
@@ -327,9 +356,21 @@ void TailorUI::Publish(std::string topic, nlohmann::json data)
 void TailorUI::Dispatch(std::string name, std::string data, std::uint64_t openGeneration)
 {
     SKSE::GetTaskInterface()->AddTask([this, name = std::move(name), data = std::move(data), openGeneration]() {
-        if (!IsOpen() || !openGeneration || openGeneration != OpenGeneration()) {
+        const auto current = OpenGeneration();
+        if (!IsOpen() || !openGeneration || openGeneration != current) {
             logger::warn("TailorUI: dropped '{}' for a closed or reopened menu", name);
             return;
+        }
+        if (data.find("\"_openGen\"") != std::string::npos) {
+            try {
+                const auto parsed = nlohmann::json::parse(data);
+                if (parsed.is_object() && parsed.contains("_openGen") && parsed["_openGen"].is_number_unsigned() &&
+                    parsed["_openGen"].get<std::uint64_t>() != current) {
+                    logger::warn("TailorUI: dropped '{}' for a stale page generation", name);
+                    return;
+                }
+            } catch (const nlohmann::json::exception&) {
+            }
         }
         if (const auto action = _actions.find(name); action != _actions.end()) {
             action->second(data.c_str());
@@ -359,7 +400,7 @@ void TailorUI::Initialize()
                     ui.SendCycleState();
                 } else {
                     ui.SendSituationData();
-                    ui.Publish("tailorCycleUnavailable");
+                    ui.Publish("tailorCycleUnavailable", {{"categoryId", id}});
                 }
             } catch (const nlohmann::json::exception& e) {
                 logger::error("tailorSelectCategory: {}", e.what());
@@ -695,6 +736,7 @@ void TailorUI::Initialize()
                 RefuseEditorSave();
                 return;
             }
+            EditorExitGuard editorExit;
             try {
                 auto json = nlohmann::json::parse(d);
                 auto name = json.value("name", std::string{});
@@ -725,16 +767,19 @@ void TailorUI::Initialize()
                     }
                     int outfitId = store.AddOutfit(name, items, sex);
                     // Refused by the store (no id is left): say so, and end the editor the screen has already left.
+                    editorExit.dismissed = true;
                     if (outfitId == 0) {
                         TailorUI::GetSingleton().ShowLibraryProblem(kOutfitNotCreated);
                         OutfitManager::GetSingleton().EndCreateOutfit();
                         return;
                     }
+                    editorExit.dismissed = false;
                     // An outfit that couldn't be saved is taken back, so its id never reaches an assignment or the
                     // co-save. The editor still closes: the screen has already left it.
                     if (!store.Save()) {
                         store.DiscardNewOutfit(outfitId);
                         TailorUI::GetSingleton().ShowLibraryProblem(SaveFailed("outfits.json"));
+                        editorExit.dismissed = true;
                         OutfitManager::GetSingleton().EndCreateOutfit();
                         TailorUI::GetSingleton().SendOutfits();
                         return;
@@ -748,6 +793,7 @@ void TailorUI::Initialize()
                     // The outfit itself is saved; categories that couldn't be saved hold for this session.
                     if (!lib.Save()) TailorUI::GetSingleton().ShowLibraryProblem(SaveFailed("library.json"));
 
+                    editorExit.dismissed = true;
                     OutfitManager::GetSingleton().EndCreateOutfit();
 
                     TailorUI::GetSingleton().SendOutfits();
@@ -829,6 +875,7 @@ void TailorUI::Initialize()
                 RefuseEditorSave();
                 return;
             }
+            EditorExitGuard editorExit;
             try {
                 auto json = nlohmann::json::parse(d);
                 int outfitId = json.value("outfitId", 0);
@@ -879,6 +926,7 @@ void TailorUI::Initialize()
 
                     // Before the editor closes: it redresses its own NPC, and the rest are redressed here.
                     if (sex != previousSex) OutfitManager::GetSingleton().RefitOutfits({outfitId});
+                    editorExit.dismissed = true;
                     OutfitManager::GetSingleton().EndCreateOutfit();
                     // The player may be wearing the outfit just edited, from any session.
                     if (Tailor::Player::PlayerWardrobe::GetSingleton().WornOutfitId() == outfitId) OutfitManager::GetSingleton().RedressPlayer();
@@ -981,7 +1029,15 @@ void TailorUI::Initialize()
 
                 if (categoryId > 0) {
                     auto& lib = OutfitLibrary::GetSingleton();
-                    lib.DeleteCategory(categoryId);
+                    if (lib.DeleteCategory(categoryId)) {
+                        // Rules that named the category go with it. Their NPCs are dressed again by the rules left or
+                        // their usual rules, or released, each a step after the last (Tailor::Api::NextRuleDelay).
+                        const auto forgotten = SituationRules::GetSingleton().ForgetCategory(categoryId);
+                        for (const auto id : forgotten.actors) {
+                            if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(id)) Tailor::Api::QueueRuleRelease(actor);
+                        }
+                        if (forgotten.factions) SituationHandler::GetSingleton()->RequestFactionScan();
+                    }
                     if (!lib.Save()) TailorUI::GetSingleton().ShowLibraryProblem(SaveFailed("library.json"));
                     TailorUI::GetSingleton().SendAllCategories();
                     TailorUI::GetSingleton().SendCategories();
@@ -1118,9 +1174,18 @@ void TailorUI::Initialize()
                 auto& mgr = OutfitManager::GetSingleton();
                 auto* target = mgr.GetTarget();
                 if (target && sit >= 1 && sit <= kLastOutfitSituation) {
+                    // The player's own choice ends a mod's per-NPC rule for it.
+                    const bool ruleCleared = SituationRules::GetSingleton().ClearActor(target->GetFormID(), sit);
                     auto& assignments = OutfitAssignments::GetSingleton();
                     const auto* saved = assignments.GetAssignment(target->GetFormID());
-                    if (!saved || !saved->HasOutfits()) return;
+                    if (!saved || !saved->HasOutfits()) {
+                        if (ruleCleared) {
+                            ReleaseOrRedress(target);
+                            TailorUI::GetSingleton().SendSituationData();
+                            TailorUI::GetSingleton().SendTargetUpdate();
+                        }
+                        return;
+                    }
                     auto remaining = *saved;
                     remaining.ClearSlot(static_cast<OutfitSituation>(sit));
                     if (remaining.outfitId <= 0 && !remaining.HasAnySituation()) {
@@ -1146,8 +1211,16 @@ void TailorUI::Initialize()
             auto& mgr = OutfitManager::GetSingleton();
             auto* target = mgr.GetTarget();
             if (target) {
+                const bool ruleCleared = SituationRules::GetSingleton().ClearActor(target->GetFormID(), 0);
                 auto& assignments = OutfitAssignments::GetSingleton();
-                if (!assignments.HasAssignment(target->GetFormID())) return;
+                if (!assignments.HasAssignment(target->GetFormID())) {
+                    if (ruleCleared) {
+                        ReleaseOrRedress(target);
+                        TailorUI::GetSingleton().SendSituationData();
+                        TailorUI::GetSingleton().SendTargetUpdate();
+                    }
+                    return;
+                }
                 if (assignments.GetOutfitId(target->GetFormID()) <= 0) {
                     if (!mgr.ResetOutfit(target)) return;
                 } else {
@@ -1171,9 +1244,17 @@ void TailorUI::Initialize()
                 auto& mgr = OutfitManager::GetSingleton();
                 auto* target = mgr.GetTarget();
                 if (target && sit >= 1 && sit <= kLastOutfitSituation) {
+                    const bool ruleCleared = SituationRules::GetSingleton().ClearActor(target->GetFormID(), sit);
                     auto& assignments = OutfitAssignments::GetSingleton();
                     const auto* saved = assignments.GetAssignment(target->GetFormID());
-                    if ((!saved || !saved->HasOutfits()) && !random) return;
+                    if ((!saved || !saved->HasOutfits()) && !random) {
+                        if (ruleCleared) {
+                            ReleaseOrRedress(target);
+                            TailorUI::GetSingleton().SendSituationData();
+                            TailorUI::GetSingleton().SendTargetUpdate();
+                        }
+                        return;
+                    }
                     auto remaining = saved ? *saved : SituationalAssignment{};
                     remaining.SetRandomFlag(static_cast<OutfitSituation>(sit), random);
                     if (remaining.outfitId <= 0 && !remaining.HasAnySituation()) {
@@ -1619,6 +1700,7 @@ void TailorUI::Initialize()
                     logger::info("Confirmed hair color ({}, {}, {}) for {}",
                         r, g, b, target->GetDisplayFullName());
                     TailorUI::GetSingleton().SendHairColorState();
+                    TailorUI::GetSingleton().SendWigTargetUpdate();
                 }
             } catch (const nlohmann::json::exception& e) {
                 logger::error("wiggyConfirmHairColor: JSON parse error: {}", e.what());
@@ -1639,6 +1721,7 @@ void TailorUI::Initialize()
                 mgr.RetintNearbyActors(target);
                 logger::info("Reset hair color for {}", target->GetDisplayFullName());
                 TailorUI::GetSingleton().SendHairColorState();
+                TailorUI::GetSingleton().SendWigTargetUpdate();
             }
         });
     });
@@ -2150,10 +2233,10 @@ void TailorUI::CancelTargetWork(Tailor::Preview::EndReason reason)
     if (worldReverting) Tailor::Player::PlayerWardrobe::GetSingleton().DropPreview();
 
     // Cancel outfit cycling or create-outfit preview
-    outfitMgr.CancelCycle();
     // PrepareForGameLoad restores captured pointers without equipment/morph
     // work when the world is about to be reverted.
     if (!worldReverting) {
+        outfitMgr.CancelCycle();
         outfitMgr.EndCreateOutfit();
     }
 
@@ -2162,11 +2245,13 @@ void TailorUI::CancelTargetWork(Tailor::Preview::EndReason reason)
     auto& wigMgr = WigManager::GetSingleton();
     // A color the wheel was showing goes with the target; before a load the model is replaced anyway.
     wigMgr.EndHairColorPreview(!worldReverting);
-    if (wigMgr.IsPreviewing()) {
-        wigMgr.EndPreview();
-    }
-    if (wigMgr.IsCycling()) {
-        wigMgr.CancelCycle();
+    if (!worldReverting) {
+        if (wigMgr.IsPreviewing()) {
+            wigMgr.EndPreview();
+        }
+        if (wigMgr.IsCycling()) {
+            wigMgr.CancelCycle();
+        }
     }
 }
 
@@ -2249,12 +2334,13 @@ void TailorUI::SendTargetUpdate()
 
     // Resolve current outfit name for the target
     std::string currentOutfit;
+    const CustomOutfit* wornOutfit = nullptr;
     auto* target = mgr.GetTarget();
     const bool player = target && target->IsPlayerRef();
     if (player) {
         // The player wears what the wardrobe put on; none means Own Gear.
         const int worn = Tailor::Player::PlayerWardrobe::GetSingleton().WornOutfitId();
-        if (const auto* outfit = worn > 0 ? OutfitStore::GetSingleton().GetOutfitById(worn) : nullptr) currentOutfit = outfit->name;
+        wornOutfit = worn > 0 ? OutfitStore::GetSingleton().GetOutfitById(worn) : nullptr;
     } else if (target) {
         auto* assignment = OutfitAssignments::GetSingleton().GetAssignment(target->GetFormID());
         if (assignment) {
@@ -2265,12 +2351,14 @@ void TailorUI::SendTargetUpdate()
                 ? SituationHandler::GetSingleton()->GetAppliedOutfitId(target->GetFormID()) : std::nullopt;
             const int outfitId = applied ? *applied : SituationHandler::GetSingleton()->ResolveOutfitForSituation(target->GetFormID(), situation);
             if (outfitId > 0) {
-                auto* outfit = OutfitStore::GetSingleton().GetOutfitById(outfitId);
-                if (outfit) currentOutfit = outfit->name;
+                wornOutfit = OutfitStore::GetSingleton().GetOutfitById(outfitId);
             }
         }
     }
+    if (wornOutfit) currentOutfit = wornOutfit->name;
     data["currentOutfit"] = currentOutfit;
+    data["currentOutfitArmorRating"] = wornOutfit ? CalcOutfitArmorRating(*wornOutfit) : 0;
+    data["currentOutfitHasEnchanted"] = wornOutfit && OutfitHasEnchanted(*wornOutfit);
     data["isPlayer"] = player;
     // The footer's switch button: from an NPC to the player, or back to the session's NPC.
     auto* pc = RE::PlayerCharacter::GetSingleton();
@@ -2322,35 +2410,50 @@ void TailorUI::SendCycleState()
     if (!state) return;
 
     auto& store = OutfitStore::GetSingleton();
+    const auto storeRev = store.Revision();
+    if (!_cachedCycleItems.is_array() || _cachedCycleStoreRevision != storeRev ||
+        _cachedCycleOutfitIds != state->outfitIds) {
+        std::unordered_map<int, const CustomOutfit*> byId;
+        const auto& allOutfits = store.GetOutfits();
+        byId.reserve(allOutfits.size());
+        for (const auto& o : allOutfits) byId.emplace(o.id, &o);
 
-    nlohmann::json data;
-    data["name"] = mgr.GetCycleOutfitName();
-    data["index"] = state->index;
-    data["total"] = static_cast<int>(state->outfitIds.size());
-
-    // Armor rating of current outfit
-    auto* currentOutfit = (state->index >= 0 && state->index < static_cast<int>(state->outfitIds.size()))
-        ? store.GetOutfitById(state->outfitIds[state->index]) : nullptr;
-    data["armorRating"] = currentOutfit ? CalcOutfitArmorRating(*currentOutfit) : 0;
-
-    // Include the full item list for the native search dropdown
-    nlohmann::json items = nlohmann::json::array();
-    for (int i = 0; i < static_cast<int>(state->outfitIds.size()); i++) {
-        auto* outfit = store.GetOutfitById(state->outfitIds[i]);
-        if (outfit) {
+        nlohmann::json items = nlohmann::json::array();
+        std::vector<int> ratings;
+        ratings.reserve(state->outfitIds.size());
+        for (int i = 0; i < static_cast<int>(state->outfitIds.size()); i++) {
+            const auto it = byId.find(state->outfitIds[i]);
+            if (it == byId.end()) {
+                ratings.push_back(0);
+                continue;
+            }
+            const auto* outfit = it->second;
+            const int rating = CalcOutfitArmorRating(*outfit);
+            ratings.push_back(rating);
             nlohmann::json outfitItems = nlohmann::json::array();
-            for (auto& item : outfit->items) {
+            for (const auto& item : outfit->items) {
                 outfitItems.push_back(PieceJson(item));
             }
             items.push_back({
                 {"index", i},
                 {"name", outfit->name},
-                {"armorRating", CalcOutfitArmorRating(*outfit)},
-                {"items", outfitItems}
+                {"armorRating", rating},
+                {"items", std::move(outfitItems)}
             });
         }
+        _cachedCycleItems = std::move(items);
+        _cachedCycleArmorRatings = std::move(ratings);
+        _cachedCycleOutfitIds = state->outfitIds;
+        _cachedCycleStoreRevision = storeRev;
     }
-    data["items"] = items;
+
+    nlohmann::json data;
+    data["name"] = mgr.GetCycleOutfitName();
+    data["index"] = state->index;
+    data["total"] = static_cast<int>(state->outfitIds.size());
+    data["armorRating"] = (state->index >= 0 && state->index < static_cast<int>(_cachedCycleArmorRatings.size()))
+        ? _cachedCycleArmorRatings[state->index] : 0;
+    data["items"] = _cachedCycleItems;
 
     Publish("tailorSetCycleState", data);
 }
@@ -2396,29 +2499,32 @@ void TailorUI::SendOutfits()
 
     auto& lib = OutfitLibrary::GetSingleton();
     auto& categories = lib.GetCategories();
+    std::unordered_map<int, std::string> catDisplayNames;
+    catDisplayNames.reserve(categories.size());
+    std::unordered_map<int, std::vector<int>> outfitToCatIds;
+    for (const auto& cat : categories) {
+        catDisplayNames.emplace(cat.id, lib.GetCategoryDisplayName(cat.id));
+        for (const int id : cat.outfitIds) {
+            outfitToCatIds[id].push_back(cat.id);
+        }
+    }
 
     nlohmann::json arr = nlohmann::json::array();
     for (auto& outfit : outfits) {
         nlohmann::json catNames = nlohmann::json::array();
         nlohmann::json categoryIds = nlohmann::json::array();
-        for (auto& cat : categories) {
-            for (auto id : cat.outfitIds) {
-                if (id == outfit.id) {
-                    catNames.push_back(lib.GetCategoryDisplayName(cat.id));
-                    categoryIds.push_back(cat.id);
-                    break;
-                }
+        if (const auto catIt = outfitToCatIds.find(outfit.id); catIt != outfitToCatIds.end()) {
+            for (const int catId : catIt->second) {
+                catNames.push_back(catDisplayNames[catId]);
+                categoryIds.push_back(catId);
             }
         }
-        bool hasEnchanted = false;
+        const bool hasEnchanted = OutfitHasEnchanted(outfit);
         bool hasPackPieces = false;
         for (auto& item : outfit.items) {
             if (item.crafted && !item.crafted->Empty()) {
                 hasPackPieces = true;
-                if (!item.crafted->effects.empty()) hasEnchanted = true;
-            }
-            if (auto* armor = item.Resolve()) {
-                if (armor->formEnchanting) hasEnchanted = true;
+                break;
             }
         }
         arr.push_back({
@@ -2592,55 +2698,20 @@ void TailorUI::SendSituationData()
 
     auto& store = OutfitStore::GetSingleton();
 
-    auto getOutfitName = [&](int id) -> std::string {
-        if (id <= 0) return "";
-        auto* o = store.GetOutfitById(id);
-        return o ? o->name : "";
-    };
-
-    auto getOutfitAR = [&](int id) -> int {
-        if (id <= 0) return 0;
-        auto* o = store.GetOutfitById(id);
-        return o ? CalcOutfitArmorRating(*o) : 0;
-    };
-
-    auto getOutfitEnch = [&](int id) -> bool {
-        if (id <= 0) return false;
-        auto* o = store.GetOutfitById(id);
-        if (!o) return false;
-        for (auto& item : o->items) {
-            if (auto* armor = item.Resolve()) {
-                if (armor->formEnchanting) return true;
-            }
-        }
-        return false;
-    };
-
     nlohmann::json data;
-    data["adventuringId"] = sa ? sa->adventuringId : 0;
-    data["adventuringName"] = getOutfitName(sa ? sa->adventuringId : 0);
-    data["adventuringAR"] = getOutfitAR(sa ? sa->adventuringId : 0);
-    data["adventuringEnch"] = getOutfitEnch(sa ? sa->adventuringId : 0);
-    data["townId"] = sa ? sa->townId : 0;
-    data["townName"] = getOutfitName(sa ? sa->townId : 0);
-    data["townAR"] = getOutfitAR(sa ? sa->townId : 0);
-    data["townEnch"] = getOutfitEnch(sa ? sa->townId : 0);
-    data["homeId"] = sa ? sa->homeId : 0;
-    data["homeName"] = getOutfitName(sa ? sa->homeId : 0);
-    data["homeAR"] = getOutfitAR(sa ? sa->homeId : 0);
-    data["homeEnch"] = getOutfitEnch(sa ? sa->homeId : 0);
-    data["sleepId"] = sa ? sa->sleepId : 0;
-    data["sleepName"] = getOutfitName(sa ? sa->sleepId : 0);
-    data["sleepAR"] = getOutfitAR(sa ? sa->sleepId : 0);
-    data["sleepEnch"] = getOutfitEnch(sa ? sa->sleepId : 0);
-    data["swimmingId"] = sa ? sa->swimmingId : 0;
-    data["swimmingName"] = getOutfitName(sa ? sa->swimmingId : 0);
-    data["swimmingAR"] = getOutfitAR(sa ? sa->swimmingId : 0);
-    data["swimmingEnch"] = getOutfitEnch(sa ? sa->swimmingId : 0);
-    data["warmId"] = sa ? sa->warmId : 0;
-    data["warmName"] = getOutfitName(sa ? sa->warmId : 0);
-    data["warmAR"] = getOutfitAR(sa ? sa->warmId : 0);
-    data["warmEnch"] = getOutfitEnch(sa ? sa->warmId : 0);
+    auto fillSlot = [&](std::string_view prefix, int id) {
+        const auto* o = id > 0 ? store.GetOutfitById(id) : nullptr;
+        data[std::string(prefix) + "Id"] = id;
+        data[std::string(prefix) + "Name"] = o ? o->name : "";
+        data[std::string(prefix) + "AR"] = o ? CalcOutfitArmorRating(*o) : 0;
+        data[std::string(prefix) + "Ench"] = o && OutfitHasEnchanted(*o);
+    };
+    fillSlot("adventuring", sa ? sa->adventuringId : 0);
+    fillSlot("town", sa ? sa->townId : 0);
+    fillSlot("home", sa ? sa->homeId : 0);
+    fillSlot("sleep", sa ? sa->sleepId : 0);
+    fillSlot("swimming", sa ? sa->swimmingId : 0);
+    fillSlot("warm", sa ? sa->warmId : 0);
 
     // Randomize flags
     data["adventuringRandom"] = sa ? sa->adventuringRandom : false;
@@ -2659,10 +2730,9 @@ void TailorUI::SendSituationData()
     };
     const auto armorType = sa ? sa->adventuringArmorType : OutfitArmorType::Any;
     data["adventuringArmorType"] = OutfitArmorTypeName(armorType);
-    auto matchingCount = [&](const std::vector<int>& ids) {
-        return lib.FilterAdventuringEligible(ids, armorType, wearable).size();
-    };
-    data["adventuringCatCount"] = matchingCount(lib.GetSituationOutfitIds("adventuring"));
+    const auto advEligible = lib.FilterAdventuringEligible(lib.GetSituationOutfitIds("adventuring"), armorType, wearable);
+    const std::unordered_set<int> advEligibleSet(advEligible.begin(), advEligible.end());
+    data["adventuringCatCount"] = advEligible.size();
     data["adventuringAssignedCompatible"] = !sa || sa->adventuringId <= 0 ||
         lib.IsAdventuringEligible(sa->adventuringId, armorType, wearable);
     // Nothing is in both Adventuring and the chosen type, so all of Adventuring is in use.
@@ -2670,7 +2740,9 @@ void TailorUI::SendSituationData()
     data["adventuringCategoryCounts"] = nlohmann::json::object();
     bool hasDressOptions = false;
     for (const auto& category : lib.GetCategories()) {
-        const auto count = matchingCount(category.outfitIds);
+        const std::size_t count = armorType == OutfitArmorType::Any
+            ? static_cast<std::size_t>(std::ranges::count_if(category.outfitIds, wearable))
+            : static_cast<std::size_t>(std::ranges::count_if(category.outfitIds, [&](int id) { return advEligibleSet.contains(id); }));
         data["adventuringCategoryCounts"][std::to_string(category.id)] = count;
         hasDressOptions = hasDressOptions || count > 0;
     }
@@ -2686,6 +2758,15 @@ void TailorUI::SendSituationData()
              {"home", sa ? sa->homeId : 0}, {"sleep", sa ? sa->sleepId : 0}, {"swimming", sa ? sa->swimmingId : 0},
              {"warm", sa ? sa->warmId : 0}}) {
         data[std::string(key) + "Fits"] = id <= 0 || !store.GetOutfitById(id) || wearable(id);
+    }
+
+    // "Set by a mod: <category>" where a mod's rule answers the situation; the player never has rules.
+    const bool isPlayer = target->IsPlayerRef();
+    for (const auto& [key, situation] : std::initializer_list<std::pair<const char*, OutfitSituation>>{
+             {"adventuring", OutfitSituation::Adventuring}, {"town", OutfitSituation::Town}, {"home", OutfitSituation::Home},
+             {"sleep", OutfitSituation::Sleep}, {"swimming", OutfitSituation::Swimming}, {"warm", OutfitSituation::Warm}}) {
+        const int ruleCategory = isPlayer ? 0 : SituationHandler::GetSingleton()->RuleNoteCategory(target->GetFormID(), situation);
+        data[std::string(key) + "Rule"] = ruleCategory > 0 ? SanitizeUtf8(lib.GetCategoryDisplayName(ruleCategory).c_str()) : std::string();
     }
 
     Publish("tailorSetSituationData", data);

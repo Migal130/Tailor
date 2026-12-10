@@ -257,6 +257,7 @@
   "hint.importFooter": "Only built-in categories are imported. Tailor's own data files are excluded.",
   "hint.randomDisabled": "Add outfits to the {situation} category in Create or Edit to pick one at random. Only Unisex outfits and outfits for this character's sex count.",
   "hint.unfit": "The saved outfit is tagged {sex} and doesn't fit this NPC; the fallback outfit is used.",
+  "hint.ruleSet": "Set by a mod: {category}",
   "hint.mismatch": "The saved outfit is not in Adventuring with this armor type; the regular outfit is the fallback.",
   "hint.exportSaved": "Saved as a JSON file in SKSE\\Plugins\\Tailor.",
   "toast.noMatching": "No matching outfits are available in this category",

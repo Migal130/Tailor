@@ -172,6 +172,21 @@ namespace Tailor::Player
         return rows;
     }
 
+    // Aggregates already-counted stacks without expanding individual copies.
+    inline std::vector<PackRow> GroupCounts(const std::vector<PackRow>& stacks)
+    {
+        std::vector<PackRow> rows;
+        for (const auto& stack : stacks) {
+            if (stack.count <= 0) continue;
+            const auto it = std::ranges::find_if(rows, [&](const PackRow& r) {
+                return detail::SamePiece(r.item, stack.item);
+            });
+            if (it != rows.end()) it->count += stack.count;
+            else rows.push_back(stack);
+        }
+        return rows;
+    }
+
     // A piece with crafted data may be stored only if it is one the player took out (pending) or one the
     // outfit already holds with that data; a plain piece always may.
     inline bool MayStoreCrafted(const ArmorItem& piece, const PendingPieces& pending, const std::vector<ArmorItem>& existing)

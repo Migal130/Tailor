@@ -39,6 +39,9 @@ private:
 
     std::array<std::vector<WigEntry>, kCategoryCount> _categories;
     std::uint64_t _revision = 0;
+    mutable std::vector<RE::TESObjectARMO*> _resolvedCache;
+    mutable std::uint64_t _resolvedRevision = 0;
+    mutable bool _resolvedValid = false;
     bool _saveAllowed = false;
     mutable std::mutex _mutex;
 };

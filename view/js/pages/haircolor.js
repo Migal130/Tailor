@@ -33,8 +33,8 @@
             case 3: return [p, q, v]; case 4: return [u, p, v]; default: return [v, p, q];
         }
     }
-    function swatch(c, onClick) {
-        const b = ui.h('button', { type: 'button', class: 'swatch', title: c.name || t('label.rgb', c), 'aria-label': c.name || t('label.rgb', c), onclick: onClick });
+    function swatch(c, onClick, mlId) {
+        const b = ui.h('button', { type: 'button', class: 'swatch', title: c.name || t('label.rgb', c), 'aria-label': c.name || t('label.rgb', c), 'data-ml-id': mlId, onclick: onClick });
         b.style.background = css(c);
         return b;
     }
@@ -55,13 +55,13 @@
         const families = [];
         for (const p of presets) { let f = families.find(x => x.name === p.family); if (!f) families.push(f = { name: p.family, colors: [] }); f.colors.push(p); }
         const saved = savedOf(d);
-        if (saved.length) families.push({ name: t('label.saved'), colors: saved });
-        for (const f of families) {
+        if (saved.length) families.push({ name: t('label.saved'), colors: saved, saved: true });
+        families.forEach((f, fi) => {
             scroll.append(ui.h('div', { class: 'swatch-head' }, ui.h('span', { class: 'eyebrow', text: f.name }), ui.h('span', { class: 'meta', text: String(f.colors.length) })));
             const row = ui.h('div', { class: 'swatches' });
-            for (const c of f.colors) row.append(swatch(c, () => app.emit('wiggyConfirmHairColor', { r: c.r, g: c.g, b: c.b })));
+            f.colors.forEach((c, ci) => row.append(swatch(c, () => app.emit('wiggyConfirmHairColor', { r: c.r, g: c.g, b: c.b }), (f.saved ? 'swatch:s:' : 'swatch:p:' + fi + ':') + ci)));
             scroll.append(row);
-        }
+        });
         left.append(ui.actions(
             ui.button({ label: t('button.customColors'), icon: 'chevron', cls: 'icon-right', onClick: openCustom }),
             ui.button({ label: t('button.resetToDefault'), tone: 'danger', icon: 'reset', disabled: isDefault, onClick: () => app.emit('wiggyResetHairColor', {}) })));
@@ -85,7 +85,25 @@
 
     // ── Custom colors ─────────────────────────────────────────────────────
     const SIZE = 260, RING = 112, RING_W = 24, HALF = 62;
-    let wheel = null, lastApplied = '';
+    let wheel = null, lastApplied = '', ringCanvas = null, ringPx = 0;
+
+    function ensureRing(px) {
+        if (ringCanvas && ringPx === px) return ringCanvas;
+        ringCanvas = document.createElement('canvas');
+        ringCanvas.width = ringCanvas.height = px;
+        ringPx = px;
+        const rctx = ringCanvas.getContext('2d');
+        rctx.setTransform(px / SIZE, 0, 0, px / SIZE, 0, 0);
+        const c = SIZE / 2;
+        rctx.lineWidth = RING_W;
+        for (let i = 0; i < 180; i++) {
+            const a0 = i * 2 * Math.PI / 180, a1 = a0 + 2 * Math.PI / 180 + 0.01;
+            const [r, g, b] = hsvToRgb(i / 180, 1, 1);
+            rctx.strokeStyle = css({ r: to255(r), g: to255(g), b: to255(b) });
+            rctx.beginPath(); rctx.arc(c, c, RING, a0, a1); rctx.stroke();
+        }
+        return ringCanvas;
+    }
 
     function draw(s, canvas) {
         const scale = (T.fit && T.fit.zoom ? T.fit.zoom() : 1) * (window.devicePixelRatio || 1);
@@ -99,13 +117,7 @@
         if (val === 0) sat = s.colorSaturation;
         s.colorHue = h; s.colorSaturation = sat;
         const c = SIZE / 2;
-        ctx.lineWidth = RING_W;
-        for (let i = 0; i < 180; i++) {
-            const a0 = i * 2 * Math.PI / 180, a1 = a0 + 2 * Math.PI / 180 + 0.01;
-            const [r, g, b] = hsvToRgb(i / 180, 1, 1);
-            ctx.strokeStyle = css({ r: to255(r), g: to255(g), b: to255(b) });
-            ctx.beginPath(); ctx.arc(c, c, RING, a0, a1); ctx.stroke();
-        }
+        ctx.drawImage(ensureRing(px), 0, 0, SIZE, SIZE);
         const [hr, hg, hb] = hsvToRgb(h, 1, 1);
         const x0 = c - HALF, y0 = c - HALF, side = 2 * HALF;
         const horizontal = ctx.createLinearGradient(x0, 0, x0 + side, 0);
@@ -135,7 +147,7 @@
         const grid = ui.h('div', { class: 'swatches saved' });
         saved.forEach((c, i) => {
             // A saved colour picked is previewed on the target as the wheel's colours are (the owner's fixes of 2026-11-12).
-            const b = swatch(c, () => { s.selectedColor = i; s.rgb = [c.r / 255, c.g / 255, c.b / 255]; app.render(); preview(rgbOf(s)); const again = left.querySelector(`.saved .swatch[data-i="${i}"]`); if (again) again.focus(); });
+            const b = swatch(c, () => { s.selectedColor = i; s.rgb = [c.r / 255, c.g / 255, c.b / 255]; app.render(); preview(rgbOf(s)); const again = left.querySelector(`.saved .swatch[data-i="${i}"]`); if (again) again.focus(); }, 'cswatch:' + i);
             b.dataset.i = String(i);
             if (i === s.selectedColor) b.classList.add('is-selected');
             grid.append(b);
@@ -144,7 +156,7 @@
         left.append(ui.actions(ui.button({ label: t('button.deleteSelected'), tone: 'danger', disabled: s.selectedColor < 0, onClick: () => deleteSelected(s, saved) })));
 
         wheel = canvas;
-        let drag = 0;
+        let drag = 0, moveRaf = 0, pendingEvent = null;
         const point = e => { const rect = canvas.getBoundingClientRect(); return [(e.clientX - rect.left) / rect.width * SIZE - SIZE / 2, (e.clientY - rect.top) / rect.height * SIZE - SIZE / 2]; };
         const move = e => {
             const [dx, dy] = point(e);
@@ -156,15 +168,38 @@
             s.rgb = hsvToRgb(h, sat, val); s.colorHue = h; s.colorSaturation = sat;
             changed(true);
         };
+        const stopDrag = () => {
+            if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+            if (drag && pendingEvent) {
+                const ev = pendingEvent; pendingEvent = null;
+                move(ev);
+            }
+            pendingEvent = null;
+            drag = 0;
+        };
         canvas.addEventListener('pointerdown', e => {
             const [dx, dy] = point(e);
             drag = Math.hypot(dx, dy) >= 96 ? 1 : Math.abs(dx) <= HALF && Math.abs(dy) <= HALF ? 2 : 0;
             if (!drag) return;
+            if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+            pendingEvent = null;
             canvas.setPointerCapture(e.pointerId); move(e); e.preventDefault();
         });
-        canvas.addEventListener('pointermove', e => { if (drag) move(e); });
-        canvas.addEventListener('pointerup', () => { drag = 0; });
-        canvas.addEventListener('pointercancel', () => { drag = 0; });
+        canvas.addEventListener('pointermove', e => {
+            if (!drag) return;
+            pendingEvent = e;
+            if (!moveRaf) {
+                moveRaf = requestAnimationFrame(() => {
+                    moveRaf = 0;
+                    if (!canvas.isConnected || !pendingEvent || !drag) { pendingEvent = null; return; }
+                    const ev = pendingEvent; pendingEvent = null;
+                    move(ev);
+                });
+            }
+        });
+        canvas.addEventListener('pointerup', stopDrag);
+        canvas.addEventListener('pointercancel', stopDrag);
+        canvas.addEventListener('lostpointercapture', stopDrag);
         function changed(fromWheel) {
             const c = rgbOf(s);
             bar.style.background = css(c);

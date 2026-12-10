@@ -9,7 +9,7 @@
     const t = (key, values) => T.strings.t(key, values);
     const key = wig => wig.plugin + '|' + wig.formId;
     const bare = name => String(name || '').replace(/^(Female|Male) - /, '');
-    let list = null;
+    let list = null, focusId = '';
 
     function render(s, B, zones) {
         const left = zones.left;
@@ -21,23 +21,31 @@
         for (const c of categories) for (const w of (Array.isArray(c.wigs) ? c.wigs : [])) existing.set(key(w), c.index);
         if (s.category < 0) s.category = sex === 'male' ? 4 : 0;
         const selected = mods.find(m => m.name === s.selectedPlugin) || null;
+        const activeMod = selected ? selected.name : '';
         const wigs = selected && Array.isArray(selected.wigs) ? selected.wigs : [];
         const unadded = wigs.filter(w => !existing.has(key(w)));
         const rowCategory = w => existing.has(key(w)) ? existing.get(key(w)) : key(w) in s.wigRowCategories ? s.wigRowCategories[key(w)] : s.category;
         const preview = w => { if (existing.has(key(w))) return; app.emit('wiggyPreviewWig', w); s.wigPreview = true; };
 
         left.replaceChildren(app.header(t('title.addWigs'), { back: true, help: 'help.addWigs' }));
-        const modSelect = ui.select({ label: s.selectedPlugin || t('placeholder.chooseWigMod'), cls: s.selectedPlugin ? 'f-plugin' : 'f-plugin is-placeholder', search: t('placeholder.searchMods'),
-            options: () => mods.map(m => ({ value: m.name, label: m.name, selected: m.name === s.selectedPlugin })),
+        const modSelect = ui.select({ label: activeMod || t('placeholder.chooseWigMod'), cls: activeMod ? 'f-plugin' : 'f-plugin is-placeholder', search: t('placeholder.searchMods'),
+            options: () => mods.map(m => ({ value: m.name, label: m.name, selected: m.name === activeMod })),
             onChange: name => {
-                if (name === s.selectedPlugin) return;
+                if (name === activeMod) return;
                 if (s.wigPreview) { app.emit('wiggyEndPreview'); s.wigPreview = false; }
-                s.selectedPlugin = name; s.wigRowCategories = {}; s.search = '';
+                s.selectedPlugin = name; s.wigRowCategories = {}; s.search = ''; focusId = '';
                 app.forgetScroll();
                 app.render();
             } });
         // Typing only swaps the rows, so the field keeps its focus and caret (and an IME its composition).
-        const filter = ui.field({ placeholder: t('placeholder.filterWigs'), icon: 'search', value: s.search, cls: 'f-filter', oninput: v => { s.search = v; renderRows(); } });
+        let filterTimer = 0;
+        const box = ui.h('div', { class: 'modwig-rows' });
+        const scheduleFilter = () => {
+            clearTimeout(filterTimer);
+            if (wigs.length <= 50) renderRows();
+            else filterTimer = setTimeout(() => { if (box.isConnected) renderRows(); }, 90);
+        };
+        const filter = ui.field({ placeholder: t('placeholder.filterWigs'), icon: 'search', value: s.search, cls: 'f-filter', oninput: v => { s.search = v; scheduleFilter(); } });
         left.append(ui.h('div', { class: 'mod-row' }, modSelect, filter));
 
         const setAll = ui.select({ label: t('placeholder.setAllCategories'), cls: 'f-setall is-placeholder', width: 220, disabled: !selected || !unadded.length,
@@ -45,20 +53,19 @@
             onChange: index => { s.category = index; for (const w of unadded) s.wigRowCategories[key(w)] = index; app.render(); } });
         left.append(ui.h('div', { class: 'toolbar wig-toolbar' }, ui.h('span', { class: 'eyebrow', text: t('label.wigName') }), setAll));
 
-        const box = ui.h('div', { class: 'modwig-rows' });
         left.append(box);
         box.addEventListener('click', e => { const r = e.target.closest('.row'); if (r && list && list.rows.has(r.dataset.id)) preview(r._item.wig); });
         const renderRows = () => {
             const shown = wigs.filter(w => !s.search || T.text.fold(w.name || '').includes(T.text.fold(s.search)));
             const items = shown.map(w => {
                 const id = key(w), added = existing.has(id);
-                const pills = same.map(c => ui.button({ label: bare(c.name), cls: 'pill' + (rowCategory(w) === c.index ? ' is-on' : ''), disabled: added,
+                const pills = same.map(c => ui.button({ label: bare(c.name), cls: 'pill' + (rowCategory(w) === c.index ? ' is-on' : ''), disabled: added, mlId: 'addwig:' + id + ':cat:' + c.index,
                     onClick: () => { s.wigRowCategories[id] = c.index; for (const p of pills) p.classList.toggle('is-on', p === pills[same.indexOf(c)]); } }));
-                const action = ui.button({ label: t(added ? 'button.remove' : 'button.add'), tone: added ? 'danger' : 'primary', cls: 'sm', icon: added ? undefined : 'plus',
+                const action = ui.button({ label: t(added ? 'button.remove' : 'button.add'), tone: added ? 'danger' : 'primary', cls: 'sm', icon: added ? undefined : 'plus', mlId: 'addwig:' + id + ':act',
                     onClick: () => app.emit(added ? 'wiggyRemoveWig' : 'wiggyAddWig', Object.assign({}, w, { category: rowCategory(w) })) });
                 return { id, name: w.name || '', wig: w, cls: 'modwig' + (added ? ' is-added' : ''), actions: [...pills, action] };
             });
-            list = ui.list(box, items, { emptyText: selected ? (wigs.length ? '' : t('empty.noWigs')) : t(mods.length ? 'empty.chooseWigMod' : 'empty.scanningMods'), onOpen: item => preview(item.wig) });
+            list = ui.list(box, items, { selectedId: focusId || null, emptyText: selected ? (wigs.length ? '' : t('empty.noWigs')) : t(mods.length ? 'empty.chooseWigMod' : 'empty.scanningMods'), onSelect: item => { focusId = item.id; }, onOpen: item => preview(item.wig) });
         };
         renderRows();
 
@@ -72,7 +79,7 @@
     app.registerPage('addwigs', {
         layout: 'wide',
         render(s, B, zones) { zones.right.replaceChildren(); render(s, B, zones); },
-        leave() { list = null; },
+        leave() { list = null; focusId = ''; },
         prompts() {
             return [
                 { action: 'accept', label: t('prompt.preview'), onClick: () => { if (list && list.selected()) list.open(list.selected()); } },

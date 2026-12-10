@@ -387,7 +387,7 @@ bool WigManager::RestorePendingHeadwear(RE::Actor* actor)
     auto& pending = it->second;
     if (pending.original) {
         const auto& original = *pending.original;
-        if (!(original.hadOriginal ? EquipWig(actor, original.originalWig) : ResetWig(actor))) return false;
+        if (!((original.hadOriginal && original.originalWig.Resolve()) ? EquipWig(actor, original.originalWig) : ResetWig(actor))) return false;
         pending.original.reset();
     }
     const auto state = WigAssignments::GetSingleton().GetState(actor->GetFormID());
@@ -475,13 +475,18 @@ void WigManager::RemoveCurrentWig(RE::Actor* actor)
     auto* equipManager = RE::ActorEquipManager::GetSingleton();
     if (equipManager) {
         Tailor::Wigs::ReleaseWigProtection(actor, armor);
-        equipManager->UnequipObject(actor, armor);
+        equipManager->UnequipObject(actor, armor, nullptr, 1, nullptr, false, true, false, true);
     }
     Tailor::Preview::TailorPreviewSession::GetSingleton().NotifyAppearanceChanged(actor);
 
     // Take back the copy Tailor added; a copy the user gave the NPC stays put.
     if (state->itemAdded && GetActorItemCount(actor, armor) > 0) {
-        actor->RemoveItem(armor, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+        if (actor->GetWornArmor(armor->GetFormID())) {
+            logger::warn("RemoveCurrentWig: wig {:08X} is still worn on {:08X}; skipping RemoveItem",
+                armor->GetFormID(), actor->GetFormID());
+        } else {
+            actor->RemoveItem(armor, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+        }
     }
 }
 
@@ -545,10 +550,15 @@ bool WigManager::EquipWig(RE::Actor* actor, const WigEntry& wig)
     // Retire the previous wig: unequip it and take back the copy Tailor added.
     if (oldArmor && oldArmor != armor) {
         if (equipManager) {
-            equipManager->UnequipObject(actor, oldArmor);
+            equipManager->UnequipObject(actor, oldArmor, nullptr, 1, nullptr, false, true, false, true);
         }
         if (existingState->itemAdded && GetActorItemCount(actor, oldArmor) > 0) {
-            actor->RemoveItem(oldArmor, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (actor->GetWornArmor(oldArmor->GetFormID())) {
+                logger::warn("EquipWig: previous wig {:08X} is still worn on {:08X}; skipping RemoveItem",
+                    oldArmor->GetFormID(), actor->GetFormID());
+            } else {
+                actor->RemoveItem(oldArmor, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            }
         }
     }
 
@@ -672,7 +682,7 @@ bool WigManager::StartCycling(RE::Actor* actor, WigCategory category)
     state.wigs = wigs;
 
     auto existing = WigAssignments::GetSingleton().GetAssignment(actor->GetFormID());
-    if (existing) {
+    if (existing && existing->Resolve()) {
         state.originalWig = *existing;
         state.hadOriginal = true;
 
@@ -894,7 +904,7 @@ void WigManager::CancelCycle()
 
     auto* target = GetTarget();
     if (target) {
-        if (_cycleState->hadOriginal) {
+        if (_cycleState->hadOriginal && _cycleState->originalWig.Resolve()) {
             if (!EquipWig(target, _cycleState->originalWig)) return;
         } else {
             if (!ResetWig(target)) return;
@@ -934,7 +944,7 @@ void WigManager::StartPreview()
 
     PreviewState state;
     auto existing = WigAssignments::GetSingleton().GetAssignment(target->GetFormID());
-    if (existing) {
+    if (existing && existing->Resolve()) {
         state.originalWig = *existing;
         state.hadOriginal = true;
     }
@@ -949,7 +959,7 @@ bool WigManager::PreviewWig(RE::Actor* actor, const WigEntry& wig)
     if (!_previewState) {
         PreviewState state;
         auto existing = WigAssignments::GetSingleton().GetAssignment(actor->GetFormID());
-        if (existing) {
+        if (existing && existing->Resolve()) {
             state.originalWig = *existing;
             state.hadOriginal = true;
         }
@@ -965,7 +975,7 @@ void WigManager::EndPreview()
 
     auto* target = GetTarget();
     if (target) {
-        if (_previewState->hadOriginal) {
+        if (_previewState->hadOriginal && _previewState->originalWig.Resolve()) {
             if (!EquipWig(target, _previewState->originalWig)) return;
         } else {
             if (!ResetWig(target)) return;

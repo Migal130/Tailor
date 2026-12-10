@@ -32,14 +32,15 @@
     // Centred above the element, below it when the top is near, never past the stage's edges. Stage pixels: the
     // rectangle comes from offsets relative to #app, so the zoom applies once to both.
     function place(el) {
-        const b = element(), r = ui.stageRect(el);
+        const b = element(), r = ui.stageRect(el), st = stage();
+        const sw = (st && st.clientWidth) || STAGE_W, sh = (st && st.clientHeight) || STAGE_H;
         b.style.left = '0px'; b.style.top = '0px';
         const w = b.offsetWidth, h = b.offsetHeight;
         let x = Math.round(r.x + r.width / 2 - w / 2), y = Math.round(r.y - GAP - h);
         const below = y < MARGIN;
         if (below) y = Math.round(r.y + r.height + GAP);
-        x = Math.max(MARGIN, Math.min(STAGE_W - MARGIN - w, x));
-        y = Math.max(MARGIN, Math.min(STAGE_H - MARGIN - h, y));
+        x = Math.max(MARGIN, Math.min(Math.max(MARGIN, sw - MARGIN - w), x));
+        y = Math.max(MARGIN, Math.min(Math.max(MARGIN, sh - MARGIN - h), y));
         b.style.left = x + 'px'; b.style.top = y + 'px';
         b.classList.toggle('below', below);
     }

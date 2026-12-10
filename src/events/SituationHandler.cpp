@@ -1,7 +1,9 @@
 #include "events/SituationHandler.h"
+#include "DelayedTask.h"
 #include "api/ModApi.h"
 #include "api/ModApiPolicy.h"
 #include "api/ModOverrides.h"
+#include "api/SituationRules.h"
 #include "events/DressAuditPolicy.h"
 #include "events/HideSettingsPolicy.h"
 #include "events/LocationSituationPolicy.h"
@@ -24,6 +26,7 @@
 #include "wig/WigAssignments.h"
 #include "wig/WigManager.h"
 #include "ui/TailorUI.h"
+#include <algorithm>
 #include <cmath>
 #include <thread>
 #include <chrono>
@@ -157,11 +160,16 @@ float SituationHandler::GetGameDaysPassed()
 
 int SituationHandler::ResolveRandomOutfit(RE::FormID actorId, OutfitSituation situation)
 {
+    return PickDaily(_randomStates, actorId, situation, RandomPool(actorId, situation));
+}
+
+int SituationHandler::PickDaily(std::unordered_map<RE::FormID, ActorRandomState>& states, RE::FormID actorId,
+    OutfitSituation situation, const std::vector<int>& pool)
+{
     int sitIdx = static_cast<int>(situation);
     if (sitIdx < 1 || sitIdx > kLastOutfitSituation) return 0;
 
-    auto pool = RandomPool(actorId, situation);
-    auto& rs = _randomStates[actorId].slots[sitIdx - 1];
+    auto& rs = states[actorId].slots[sitIdx - 1];
     if (pool.empty()) {
         rs.lastRandomOutfitId = 0;
         return 0;
@@ -207,6 +215,115 @@ std::vector<int> SituationHandler::RandomPool(RE::FormID actorId, OutfitSituatio
     return library.FilterAdventuringEligible(library.GetSituationOutfitIds(sitTypeMap[sitIdx]), type, WearableBy(actorId));
 }
 
+// --- Situation category rules (mod API 1.1) ---
+
+bool SituationHandler::RuleDressed(RE::FormID actorId) const
+{
+    return SituationRules::GetSingleton().HasActorRules(actorId) || _factionMatched.contains(actorId);
+}
+
+void SituationHandler::RequestFactionScan()
+{
+    _factionScanRequested.store(true);
+}
+
+bool SituationHandler::InRuledFaction(RE::Actor* actor) const
+{
+    if (!actor) return false;
+    // Copied first: the store's lock is never held while the engine is asked.
+    for (const auto& rule : SituationRules::GetSingleton().FactionRules()) {
+        const auto* faction = RE::TESForm::LookupByID<RE::TESFaction>(rule.faction);
+        if (faction && actor->IsInFaction(faction)) return true;
+    }
+    return false;
+}
+
+bool SituationHandler::RecordDressedByAnother(RE::Actor* actor) const
+{
+    const auto* base = actor ? actor->GetActorBase() : nullptr;
+    if (!base) return false;
+    const auto sameRecord = [actor, base](const RE::Actor* other) {
+        return other && other != actor && other->GetActorBase() == base;
+    };
+    if (std::ranges::any_of(_factionMatched, [&](RE::FormID id) { return sameRecord(RE::TESForm::LookupByID<RE::Actor>(id)); })) {
+        return true;
+    }
+    auto* processLists = RE::ProcessLists::GetSingleton();
+    if (!processLists) return false;
+    for (auto& handle : processLists->highActorHandles) {
+        const auto ptr = handle.get();
+        const auto* other = ptr.get();
+        if (!sameRecord(other)) continue;
+        const auto id = other->GetFormID();
+        if (OutfitAssignments::GetSingleton().HasAssignment(id) || ModOverrides::GetSingleton().Contains(id) ||
+            SituationRules::GetSingleton().HasActorRules(id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A rule's category, for this NPC: the outfits in it they can wear. The mod chose the category on purpose, so the
+// Adventuring armor type doesn't narrow it.
+std::vector<int> SituationHandler::RulePool(RE::FormID actorId, int categoryId) const
+{
+    std::vector<int> pool;
+    if (categoryId <= 0) return pool;
+    if (const auto* category = OutfitLibrary::GetSingleton().GetCategoryById(categoryId)) pool = category->outfitIds;
+    const auto wearable = WearableBy(actorId);
+    std::erase_if(pool, [&wearable](int outfitId) { return !wearable(outfitId); });
+    return pool;
+}
+
+int SituationHandler::RulePick(RE::FormID actorId, OutfitSituation situation, int categoryId)
+{
+    const auto pool = RulePool(actorId, categoryId);
+    // A category with nothing they can wear leaves the link unanswered, and the day's pick as it was.
+    if (pool.empty()) return 0;
+    // The rules' own daily state: the person's own Random never resets it.
+    return PickDaily(_rulePickStates, actorId, situation, pool);
+}
+
+int SituationHandler::ActorRulePick(RE::FormID actorId, OutfitSituation situation)
+{
+    const int categoryId = SituationRules::GetSingleton().ActorCategory(actorId, static_cast<int>(situation));
+    return categoryId > 0 ? RulePick(actorId, situation, categoryId) : 0;
+}
+
+std::vector<Tailor::Api::FactionRuleEntry> SituationHandler::MatchingFactionRules(RE::FormID actorId, OutfitSituation situation) const
+{
+    std::vector<Tailor::Api::FactionRuleEntry> matching;
+    // Only someone the scan matched: it leaves out the player, children, the dead and actors sharing a dressed record.
+    if (!_factionMatched.contains(actorId)) return matching;
+    auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorId);
+    if (!actor) return matching;
+    // Copied first: the store's lock is never held while the engine is asked.
+    for (const auto& rule : SituationRules::GetSingleton().FactionRules()) {
+        if (rule.situation != static_cast<int>(situation)) continue;
+        const auto* faction = RE::TESForm::LookupByID<RE::TESFaction>(rule.faction);
+        if (faction && actor->IsInFaction(faction)) matching.push_back(rule);
+    }
+    return matching;
+}
+
+int SituationHandler::FactionRulePick(RE::FormID actorId, OutfitSituation situation)
+{
+    return Tailor::Api::NewestFactionPick(MatchingFactionRules(actorId, situation), [&](int categoryId) {
+        return RulePick(actorId, situation, categoryId);
+    });
+}
+
+// Whether a mod's rule would answer this situation's own link, without picking: a per-NPC rule or a matching faction
+// rule whose category holds an outfit they can wear.
+bool SituationHandler::HasRuleChoice(RE::FormID actorId, OutfitSituation situation) const
+{
+    const int categoryId = SituationRules::GetSingleton().ActorCategory(actorId, static_cast<int>(situation));
+    if (categoryId > 0 && !RulePool(actorId, categoryId).empty()) return true;
+    return std::ranges::any_of(MatchingFactionRules(actorId, situation), [&](const Tailor::Api::FactionRuleEntry& rule) {
+        return !RulePool(actorId, rule.category).empty();
+    });
+}
+
 int SituationHandler::ResolveOutfitForSituation(RE::FormID actorId, OutfitSituation situation)
 {
     // A mod's override answers for every situation but water, which leaves it on; managed or not. One the actor no
@@ -215,6 +332,10 @@ int SituationHandler::ResolveOutfitForSituation(RE::FormID actorId, OutfitSituat
         return situation == OutfitSituation::Swimming ? 0 : *forced;
     }
     const auto* saved = OutfitAssignments::GetSingleton().GetAssignment(actorId);
+    // Someone Tailor keeps no outfit for, whom a mod's rules dress: an empty assignment leaves every link to the
+    // rules, and where none answers they wear their own outfit.
+    const SituationalAssignment none{};
+    if (!saved && RuleDressed(actorId)) saved = &none;
     if (!saved) return 0;
     const auto assignment = *saved;
     if (situation == OutfitSituation::Swimming) {
@@ -232,23 +353,33 @@ int SituationHandler::ResolveOutfitForSituation(RE::FormID actorId, OutfitSituat
         return ResolveRandomOutfit(actorId, slot);
     }, [&](int outfitId) {
         return OutfitLibrary::GetSingleton().IsAdventuringEligible(outfitId, assignment.adventuringArmorType, wearable);
-    }, wearable, besidesSleep, location);
+    }, wearable, besidesSleep, location, [this, actorId](OutfitSituation slot) {
+        return ActorRulePick(actorId, slot);
+    }, [this, actorId](OutfitSituation slot) {
+        return FactionRulePick(actorId, slot);
+    });
 }
 
 // HasSituationChoice must agree with this: HasSituation is true exactly when this would return an outfit, without
 // rolling today's random pick.
 int SituationHandler::ResolveSituationSlot(RE::FormID actorId, OutfitSituation situation)
 {
-    const auto* saved = OutfitAssignments::GetSingleton().GetAssignment(actorId);
-    if (!saved) return 0;
-    const auto assignment = *saved;
-    const int selected = assignment.GetRandomFlag(situation)
-        ? ResolveRandomOutfit(actorId, situation) : assignment.GetSlot(situation);
-    const auto wearable = WearableBy(actorId);
-    if (!wearable(selected)) return 0;
-    if (situation == OutfitSituation::Adventuring &&
-        !OutfitLibrary::GetSingleton().IsAdventuringEligible(selected, assignment.adventuringArmorType, wearable)) return 0;
-    return selected;
+    // One link of the chain: a mod's per-NPC rule, then the person's own choice, then a faction rule they match.
+    if (const int ruled = ActorRulePick(actorId, situation); ruled > 0) return ruled;
+    const auto ownChoice = [&]() {
+        const auto* saved = OutfitAssignments::GetSingleton().GetAssignment(actorId);
+        if (!saved) return 0;
+        const auto assignment = *saved;
+        const int selected = assignment.GetRandomFlag(situation)
+            ? ResolveRandomOutfit(actorId, situation) : assignment.GetSlot(situation);
+        const auto wearable = WearableBy(actorId);
+        if (!wearable(selected)) return 0;
+        if (situation == OutfitSituation::Adventuring &&
+            !OutfitLibrary::GetSingleton().IsAdventuringEligible(selected, assignment.adventuringArmorType, wearable)) return 0;
+        return selected;
+    };
+    if (const int selected = ownChoice(); selected > 0) return selected;
+    return FactionRulePick(actorId, situation);
 }
 
 int SituationHandler::SituationChoice(RE::FormID actorId, OutfitSituation situation)
@@ -256,10 +387,8 @@ int SituationHandler::SituationChoice(RE::FormID actorId, OutfitSituation situat
     return ResolveSituationSlot(actorId, situation);
 }
 
-bool SituationHandler::HasSituationChoice(RE::FormID actorId, OutfitSituation situation) const
+bool SituationHandler::HasOwnSituationChoice(RE::FormID actorId, OutfitSituation situation) const
 {
-    // This must agree with the situation slot's resolution above, which picks: true exactly when that returns an
-    // outfit, without rolling one.
     const auto* saved = OutfitAssignments::GetSingleton().GetAssignment(actorId);
     if (!saved) return false;
     const auto assignment = *saved;
@@ -270,6 +399,33 @@ bool SituationHandler::HasSituationChoice(RE::FormID actorId, OutfitSituation si
         OutfitLibrary::GetSingleton().IsAdventuringEligible(fixed, assignment.adventuringArmorType, wearable));
     // Only the pool is read: picking from it would roll and record today's random outfit.
     return Tailor::Api::HasOwnChoice(random, fixedWearable, random && !RandomPool(actorId, situation).empty());
+}
+
+bool SituationHandler::HasSituationChoice(RE::FormID actorId, OutfitSituation situation) const
+{
+    // This must agree with the situation slot's resolution above, which picks: true exactly when that returns an
+    // outfit, without rolling one. A mod's rule answers there too; only its pool is read.
+    if (HasRuleChoice(actorId, situation)) return true;
+    return HasOwnSituationChoice(actorId, situation);
+}
+
+// The category of the mod's rule that answers this situation's own link, for the Situations page's note; 0 when the
+// person's own choice or nothing answers. Reads pools only, never rolls a pick.
+int SituationHandler::RuleNoteCategory(RE::FormID actorId, OutfitSituation situation) const
+{
+    const int actorCategory = SituationRules::GetSingleton().ActorCategory(actorId, static_cast<int>(situation));
+    const bool actorRule = actorCategory > 0 && !RulePool(actorId, actorCategory).empty();
+    const bool playerChoice = HasOwnSituationChoice(actorId, situation);
+    auto matching = MatchingFactionRules(actorId, situation);
+    // Newest first, as NewestFactionPick tries them.
+    std::ranges::sort(matching, [](const Tailor::Api::FactionRuleEntry& a, const Tailor::Api::FactionRuleEntry& b) { return a.sequence > b.sequence; });
+    int factionCategory = 0;
+    for (const auto& rule : matching) {
+        if (!RulePool(actorId, rule.category).empty()) { factionCategory = rule.category; break; }
+    }
+    const auto source = Tailor::Api::Answering(actorRule, playerChoice, factionCategory > 0);
+    if (!Tailor::Api::ShowsRuleNote(source)) return 0;
+    return source == Tailor::Api::RuleSource::ActorRule ? actorCategory : factionCategory;
 }
 
 void SituationHandler::ApplyForSituation(RE::Actor* actor)
@@ -286,9 +442,15 @@ void SituationHandler::ApplyForSituation(RE::Actor* actor)
     auto& assignments = OutfitAssignments::GetSingleton();
     auto& wigAssignments = WigAssignments::GetSingleton();
     auto actorId = actor->GetFormID();
+    _pendingDressRetries.erase(actorId);
 
     const bool overridden = ModOverrides::GetSingleton().Contains(actorId);
-    bool hasOutfitAssignment = overridden || assignments.HasAnySituation(actorId) || assignments.GetOutfitId(actorId) > 0;
+    auto& rules = SituationRules::GetSingleton();
+    // A mod's situation rules dress them too, managed or not; where no link answers they get their own outfit back.
+    // So does the rules' dressed mark alone: Tailor still owes them their own outfit (a rule's went on, and no rule
+    // dresses them now), which goes back through the outfit-0 path below.
+    bool hasOutfitAssignment = overridden || assignments.HasAnySituation(actorId) || assignments.GetOutfitId(actorId) > 0 ||
+        RuleDressed(actorId) || rules.IsDressed(actorId);
     bool hasWigSituations = wigAssignments.HasAnySituation(actorId);
     if (!hasOutfitAssignment && !hasWigSituations && !_swimmingOverrides.contains(actorId) &&
         !_adventuringOverrides.contains(actorId)) {
@@ -318,7 +480,21 @@ void SituationHandler::ApplyForSituation(RE::Actor* actor)
     const auto current = _currentSituations.find(actorId);
     const auto applied = _appliedOutfitIds.find(actorId);
     const auto cached = current != _currentSituations.end() ? std::optional{current->second} : std::nullopt;
-    const bool outfitOn = applied != _appliedOutfitIds.end() && applied->second == outfitId;
+    // Where no link answers, two people keep what they wear, so nothing goes on and nothing is recorded as applied.
+    // Someone dressed only by a mod's rules whom Tailor never dressed (nothing applied, no return to their own outfit
+    // waiting, no assignment or override, and no saved mark that a rule's outfit went on, since its items survive a
+    // save) already wears their own outfit: a faction rule costs no equip for the members it doesn't dress. And
+    // someone owed their own outfit back (the mark) while another actor of their NPC record is dressed by Tailor keeps
+    // the record's outfit, which is that actor's: giving theirs back would undress them.
+    const bool noLink = outfitId == 0 && !overridden && !assignments.HasAssignment(actorId);
+    const bool untouched = noLink && RuleDressed(actorId) &&
+        !_appliedOutfitIds.contains(actorId) && !OutfitManager::GetSingleton().IsReturningToOwnOutfit(actorId) &&
+        !rules.IsDressed(actorId);
+    const bool recordHeld = noLink && !RuleDressed(actorId) && rules.IsDressed(actorId) && RecordDressedByAnother(actor);
+    const bool keepsOutfit = untouched || recordHeld;
+    // For them, what they wear is what the situation wants, so a re-evaluation in the same situation changes nothing
+    // (no repeated wig step either).
+    const bool outfitOn = (applied != _appliedOutfitIds.end() && applied->second == outfitId) || keepsOutfit;
     // The wig follows the situation beneath Warm, which has no wig; the rules are Tailor::Situations::DecideNpcRedress.
     const auto wigSituation = hasWigSituations ? WigSituationFor(actor, situation) : situation;
     auto redress = Tailor::Situations::DecideNpcRedress(cached, situation, outfitOn, hasWigSituations,
@@ -337,13 +513,14 @@ void SituationHandler::ApplyForSituation(RE::Actor* actor)
     }
 
     // --- Outfit situational application ---
+    // Those who keep what they wear (above) get nothing put on.
     if (hasOutfitAssignment && redress.putOutfitOn) {
         auto* outfit = outfitId > 0 ? OutfitStore::GetSingleton().GetOutfitById(outfitId) : nullptr;
         if (outfitId > 0 && !outfit) {
             logger::warn("ApplyForSituation: outfit id {} not found for {}", outfitId, actor->GetDisplayFullName());
             return;
         }
-        const bool restored = outfit
+        const bool restored = keepsOutfit ? true : outfit
             ? OutfitManager::GetSingleton().ApplyCustomOutfit(actor, *outfit, true)
             : OutfitManager::GetSingleton().RestoreOriginalOutfit(actor, true);
         if (!restored) {
@@ -372,7 +549,7 @@ void SituationHandler::ApplyForSituation(RE::Actor* actor)
         if (outfit) {
             logger::info("SituationHandler: applied outfit '{}' (id={}) on {} for situation {}",
                 outfit->name, outfitId, actor->GetDisplayFullName(), static_cast<int>(situation));
-        } else {
+        } else if (!keepsOutfit) {
             OutfitManager::NotifyOutfitChanged(actor);
             logger::info("SituationHandler: restored original outfit on {} because no situation or generic outfit is eligible",
                 actor->GetDisplayFullName());
@@ -385,7 +562,7 @@ void SituationHandler::ApplyForSituation(RE::Actor* actor)
     _automaticRetryCounts.erase(actorId);
     _automaticRetryPending.erase(actorId);
     _currentSituations[actorId] = situation;
-    _appliedOutfitIds[actorId] = outfitId;
+    if (!keepsOutfit) _appliedOutfitIds[actorId] = outfitId;
 }
 
 // The situation's wig, in Sleep the wig of the situation besides Sleep, for Home (or Sleep beside it) the
@@ -638,7 +815,7 @@ std::optional<int> SituationHandler::GetAppliedOutfitId(RE::FormID actorId) cons
 bool SituationHandler::DressedBySituations(RE::FormID actorId) const
 {
     return ModOverrides::GetSingleton().Contains(actorId) || OutfitAssignments::GetSingleton().HasAnySituation(actorId) ||
-        _swimmingOverrides.contains(actorId) || _adventuringOverrides.contains(actorId);
+        _swimmingOverrides.contains(actorId) || _adventuringOverrides.contains(actorId) || RuleDressed(actorId);
 }
 
 int SituationHandler::CurrentOutfitId(RE::Actor* actor) const
@@ -675,8 +852,11 @@ bool SituationHandler::OutfitPending(RE::Actor* actor) const
     // As CurrentOutfitId: an override they can wear is known before it goes on.
     const auto forced = ModOverrides::GetSingleton().Get(actorId);
     if (forced && OutfitStore::GetSingleton().Fits(*forced, OutfitManager::GetNpcSex(actor))) return false;
-    // Their situation's outfit goes on through the situation flow, which records it.
-    return OutfitAssignments::GetSingleton().HasAnySituation(actorId);
+    // Their situation's outfit goes on through the situation flow, which records it; so does what a mod's rules give.
+    // Someone dressed only by rules whom Tailor left in their own outfit has a situation and nothing applied: their
+    // own outfit is known.
+    return OutfitAssignments::GetSingleton().HasAnySituation(actorId) ||
+        (RuleDressed(actorId) && !_currentSituations.contains(actorId));
 }
 
 void SituationHandler::SetCachedSituation(RE::FormID actorId, OutfitSituation situation)
@@ -690,6 +870,7 @@ void SituationHandler::ClearCachedSituation(RE::FormID actorId)
     _wigSituations.erase(actorId);
     _appliedOutfitIds.erase(actorId);
     _automaticRetryCounts.erase(actorId);
+    _pendingDressRetries.erase(actorId);
 }
 
 void SituationHandler::ClearOutfitOverrides(RE::FormID actorId)
@@ -798,9 +979,18 @@ void SituationHandler::ResetForGameLoad()
     _wigSituations.clear();
     _appliedOutfitIds.clear();
     _dressRetries.clear();
+    _pendingDressRetries.clear();
     _automaticRetryCounts.clear();
     _automaticRetryPending.clear();
     _randomStates.clear();
+    _rulePickStates.clear();
+    _factionMatched.clear();
+    _matchedRecords.clear();
+    _sharedBaseLogged.clear();
+    _factionScanPolls = 0;
+    // The first poll after a load scans at once, so the faction members are matched before anyone the dressed mark
+    // brings into the poll is given their own outfit back.
+    _factionScanRequested.store(true);
     _player = {};
     SituationWeapons::GetSingleton().ShowAll();
     // Everyone seen after the load is a first sighting, which sends no event.
@@ -837,13 +1027,19 @@ void SituationHandler::PollSleepStates()
     // The player first: dressed at once, by rules of their own.
     PollPlayer();
 
+    if (!_pendingDressRetries.empty()) {
+        auto retries = std::move(_pendingDressRetries);
+        _pendingDressRetries.clear();
+        for (const auto& [id, handle] : retries) {
+            if (const auto ref = handle.get(); ref && ref->Is3DLoaded() && !ref->IsPlayerRef() && !ref->IsDead()) {
+                ApplyForSituation(ref.get());
+            }
+        }
+    }
+
     std::unordered_set<RE::FormID> actorIds;
-    for (const auto& [id, assignment] : OutfitAssignments::GetSingleton().GetAll()) {
-        if (assignment.HasAnySituation()) actorIds.insert(id);
-    }
-    for (const auto& [id, assignment] : WigAssignments::GetSingleton().GetAllSituational()) {
-        if (assignment.HasAnySituation()) actorIds.insert(id);
-    }
+    OutfitAssignments::GetSingleton().CollectSituationActors(actorIds);
+    WigAssignments::GetSingleton().CollectSituationActors(actorIds);
     for (const auto& [id, state] : _swimmingOverrides) {
         (void)state;
         actorIds.insert(id);  // Finish restoration even after the Swimming assignment is cleared.
@@ -854,6 +1050,13 @@ void SituationHandler::PollSleepStates()
     }
     // People a mod's override dresses, managed or not: their fights must be seen.
     for (const auto id : ModOverrides::GetSingleton().Actors()) actorIds.insert(id);
+    // People a mod's situation rules dress: per-NPC rules, and the NPCs the faction scan matched.
+    ScanFactionRules();
+    for (const auto id : SituationRules::GetSingleton().RuleActors()) actorIds.insert(id);
+    actorIds.insert(_factionMatched.begin(), _factionMatched.end());
+    // And people Tailor still owes their own outfit (the rules' dressed mark, saved with the game): when they load,
+    // the situation flow gives it back once they have settled, unless a rule dresses them again.
+    for (const auto id : SituationRules::GetSingleton().DressedActors()) actorIds.insert(id);
     // Children are never polled: no situation outfit, Hide Weapons, Hide Helmets or change event for them. Their
     // release happens on the other paths, since nothing the poll calls may log every poll.
     std::erase_if(actorIds, [](RE::FormID id) {
@@ -991,6 +1194,21 @@ void SituationHandler::EvaluateAllAssignedActors()
         batch.push_back(actor->GetHandle());
     }
 
+    // And people a mod's situation rules dress, once each.
+    std::unordered_set<RE::FormID> ruled(_factionMatched.begin(), _factionMatched.end());
+    for (const auto actorId : SituationRules::GetSingleton().RuleActors()) ruled.insert(actorId);
+    for (const auto actorId : ruled) {
+        if (allAssignments.count(actorId) && allAssignments[actorId].HasAnySituation()) continue;
+        if (allWigSituations.count(actorId) && allWigSituations[actorId].HasAnySituation()) continue;
+        if (ModOverrides::GetSingleton().Contains(actorId)) continue;
+        total++;
+
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorId);
+        if (!actor || !actor->Is3DLoaded() || actor->IsPlayerRef() || actor->IsDead()) continue;
+
+        batch.push_back(actor->GetHandle());
+    }
+
     if (batch.empty()) {
         if (total > 0) {
             logger::info("EvaluateAllAssignedActors: 0/{} actors loaded", total);
@@ -1052,8 +1270,12 @@ RE::BSEventNotifyControl SituationHandler::ProcessEvent(
         return RE::BSEventNotifyControl::kContinue;
     }
 
+    // A mod's situation rules may dress them too: a per-NPC rule, or any faction rule, since whether the scan matched
+    // them is the game thread's to read; ApplyForSituation leaves anyone Tailor doesn't dress alone.
+    const auto& rules = SituationRules::GetSingleton();
     if (!OutfitAssignments::GetSingleton().HasAnySituation(actor->GetFormID()) &&
-        !WigAssignments::GetSingleton().HasAnySituation(actor->GetFormID())) {
+        !WigAssignments::GetSingleton().HasAnySituation(actor->GetFormID()) &&
+        !rules.HasActorRules(actor->GetFormID()) && !rules.HasFactionRules()) {
         return RE::BSEventNotifyControl::kContinue;
     }
 
@@ -1075,47 +1297,44 @@ RE::BSEventNotifyControl SituationHandler::ProcessEvent(
 void SituationHandler::ScheduleDelayedEval(std::chrono::milliseconds delay)
 {
     const auto generation = sSituationGeneration.load();
-    std::thread([delay, generation]() {
-        std::this_thread::sleep_for(delay);
-        SKSE::GetTaskInterface()->AddTask([generation]() {
-            if (generation != sSituationGeneration.load()) return;
-            SituationHandler::GetSingleton()->EvaluateAllAssignedActors();
-        });
-    }).detach();
+    Tailor::Delayed::AddTask(delay, [generation]() {
+        if (generation != sSituationGeneration.load()) return;
+        SituationHandler::GetSingleton()->EvaluateAllAssignedActors();
+    });
 }
 
 void SituationHandler::ScheduleDelayedActorEval(RE::ActorHandle handle, std::chrono::milliseconds delay)
 {
     const auto generation = sSituationGeneration.load();
-    std::thread([handle, delay, generation]() {
-        std::this_thread::sleep_for(delay);
-        SKSE::GetTaskInterface()->AddTask([handle, generation]() {
-            if (generation != sSituationGeneration.load()) return;
-            auto ptr = handle.get();
-            if (!ptr) return;
-            auto* actor = ptr.get();
-            if (!actor->Is3DLoaded()) return;
-            SituationHandler::GetSingleton()->ApplyForSituation(actor);
-        });
-    }).detach();
+    Tailor::Delayed::AddTask(delay, [handle, generation]() {
+        if (generation != sSituationGeneration.load()) return;
+        auto ptr = handle.get();
+        if (!ptr) return;
+        auto* actor = ptr.get();
+        if (!actor->Is3DLoaded()) return;
+        SituationHandler::GetSingleton()->ApplyForSituation(actor);
+    });
 }
 
 void SituationHandler::ScheduleDressRetry(RE::ActorHandle handle, std::chrono::milliseconds delay)
 {
     const auto generation = sSituationGeneration.load();
-    std::thread([handle, delay, generation]() {
-        std::this_thread::sleep_for(delay);
-        SKSE::GetTaskInterface()->AddTask([handle, generation]() {
-            if (generation != sSituationGeneration.load()) return;
-            // Under the open interface the poll, which waits for Tailor to close, dresses them instead.
-            if (TailorUI::GetSingleton().IsOpen()) return;
-            auto ptr = handle.get();
-            if (!ptr) return;
-            auto* actor = ptr.get();
-            if (!actor->Is3DLoaded()) return;
-            SituationHandler::GetSingleton()->ApplyForSituation(actor);
-        });
-    }).detach();
+    Tailor::Delayed::AddTask(delay, [handle, generation]() {
+        if (generation != sSituationGeneration.load()) return;
+        // Under the open interface record the pending retry so the poll, which waits for Tailor to close,
+        // dresses them once it shuts.
+        if (TailorUI::GetSingleton().IsOpen()) {
+            if (const auto ptr = handle.get()) {
+                SituationHandler::GetSingleton()->_pendingDressRetries[ptr->GetFormID()] = handle;
+            }
+            return;
+        }
+        auto ptr = handle.get();
+        if (!ptr) return;
+        auto* actor = ptr.get();
+        if (!actor->Is3DLoaded()) return;
+        SituationHandler::GetSingleton()->ApplyForSituation(actor);
+    });
 }
 
 void SituationHandler::ScheduleAutomaticRetry(
@@ -1124,22 +1343,19 @@ void SituationHandler::ScheduleAutomaticRetry(
     std::chrono::milliseconds delay)
 {
     const auto generation = sSituationGeneration.load();
-    std::thread([handle, actorId, delay, generation]() {
-        std::this_thread::sleep_for(delay);
-        SKSE::GetTaskInterface()->AddTask([handle, actorId, generation]() {
-            if (generation != sSituationGeneration.load()) return;
+    Tailor::Delayed::AddTask(delay, [handle, actorId, generation]() {
+        if (generation != sSituationGeneration.load()) return;
 
-            auto* handler = SituationHandler::GetSingleton();
-            handler->_automaticRetryPending.erase(actorId);
-            auto ptr = handle.get();
-            if (!ptr) return;
+        auto* handler = SituationHandler::GetSingleton();
+        handler->_automaticRetryPending.erase(actorId);
+        auto ptr = handle.get();
+        if (!ptr) return;
 
-            auto* actor = ptr.get();
-            if (actor->Is3DLoaded()) {
-                handler->ApplyForSituation(actor);
-            }
-        });
-    }).detach();
+        auto* actor = ptr.get();
+        if (actor->Is3DLoaded()) {
+            handler->ApplyForSituation(actor);
+        }
+    });
 }
 
 RE::BSEventNotifyControl SituationHandler::ProcessEvent(
@@ -1316,6 +1532,12 @@ void SituationHandler::UpdateSituationHelmets(const std::unordered_set<RE::FormI
     for (const auto id : actorIds) {
         auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
         if (!actor || !actor->Is3DLoaded() || actor->IsPlayerRef() || actor->IsDead()) continue;
+        // Wait for the initial post-load/arrival evaluation before touching helmets, or a loaded HELM entry
+        // would be forgotten/flickered while HidePlace defaults to Adventuring and look is still 0.
+        if (!_currentSituations.contains(id)) {
+            updated.insert(id);
+            continue;
+        }
         update(actor);
     }
     for (const auto id : helmets.Actors()) {
@@ -1342,6 +1564,8 @@ bool SituationHandler::HasSleepLook(RE::FormID actorId) const
 
 bool SituationHandler::HasSleepOutfit(RE::FormID actorId) const
 {
+    // A mod's Sleep rule with an outfit they can wear makes the look as their own Sleep outfit does.
+    if (HasRuleChoice(actorId, OutfitSituation::Sleep)) return true;
     const auto* assignment = OutfitAssignments::GetSingleton().GetAssignment(actorId);
     if (!assignment) return false;
     // A random pool counts when it holds an outfit the actor can wear: checking never rolls a pick.
@@ -1361,4 +1585,148 @@ bool SituationHandler::NpcWeaponsLookOn(RE::FormID actorId) const
     if (const auto overrideLook = OverrideLook(actorId, GetAppliedOutfitId(actorId).value_or(0))) return *overrideLook;
     if (const auto it = _swimmingOverrides.find(actorId); it != _swimmingOverrides.end() && it->second.appliedId > 0) return true;
     return GetCachedSituation(actorId) == OutfitSituation::Sleep && HasSleepLook(actorId);
+}
+
+// --- The faction scan ---
+//
+// Faction membership has no event: about once a second (every fourth poll), or at once after a faction rule changed,
+// the loaded actors are checked against the faction rules. The newly matched are dressed through the situation flow
+// (after a rule change, every one matched), and those who left are dressed again by their usual rules, or given their
+// own outfit back if Tailor dressed them; each a step after the last (Tailor::Api::NextRuleDelay, 50 ms apart).
+void SituationHandler::ScanFactionRules()
+{
+    const bool requested = _factionScanRequested.exchange(false);
+    if (++_factionScanPolls % 4 != 0 && !requested) return;
+    // Copied first: the store's lock is never held while the engine is asked.
+    const auto rules = SituationRules::GetSingleton().FactionRules();
+    if (rules.empty() && _factionMatched.empty()) return;
+    std::vector<const RE::TESFaction*> factions;
+    for (const auto& rule : rules) {
+        const auto* faction = RE::TESForm::LookupByID<RE::TESFaction>(rule.faction);
+        if (faction && std::ranges::find(factions, faction) == factions.end()) factions.push_back(faction);
+    }
+    const auto inRuledFaction = [&factions](RE::Actor* actor) {
+        return std::ranges::any_of(factions, [actor](const RE::TESFaction* faction) { return actor->IsInFaction(faction); });
+    };
+    // Has an assignment, an override or a per-NPC rule: Tailor dresses them whatever the faction rules say.
+    const auto managed = [](RE::FormID actorId) {
+        return OutfitAssignments::GetSingleton().HasAssignment(actorId) || ModOverrides::GetSingleton().Contains(actorId) ||
+            SituationRules::GetSingleton().HasActorRules(actorId);
+    };
+    auto& outfits = OutfitManager::GetSingleton();
+
+    // A run-time reference (0xFF) the game deleted is dropped below once the game no longer holds it. One whose FormID
+    // came back as someone else (another NPC record, Tailor::Api::SameMatchedActor) is a stranger: what Tailor kept for
+    // the one matched before is forgotten, and the stranger is neither released nor kept, only matched afresh if a
+    // rule's faction holds them.
+    std::unordered_set<RE::FormID> strangers;
+    for (const auto& [id, record] : _matchedRecords) {
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+        const auto* base = actor ? actor->GetActorBase() : nullptr;
+        if (actor && !Tailor::Api::SameMatchedActor(id, record, base ? base->GetFormID() : 0)) strangers.insert(id);
+    }
+    for (const auto id : strangers) {
+        logger::info("Situation rules: {:08X} is another actor now; the faction match before it is forgotten", id);
+        ClearOutfitOverrides(id);
+        // The mark was the deleted actor's: no debt of theirs passes to the stranger.
+        SituationRules::GetSingleton().ForgetDressed(id);
+    }
+
+    // The loaded actors, from the high process list: only those Tailor can dress (OutfitManager::IsValidTarget: never
+    // the player, a child, the dead or a creature), with 3D.
+    std::vector<Tailor::Api::LoadedActor> loaded;
+    if (auto* processLists = RE::ProcessLists::GetSingleton()) {
+        for (auto& handle : processLists->highActorHandles) {
+            const auto ptr = handle.get();
+            auto* actor = ptr.get();
+            if (!actor || !outfits.IsValidTarget(actor) || !actor->Is3DLoaded()) continue;
+            const auto* base = actor->GetActorBase();
+            if (!base) continue;
+            loaded.push_back({actor->GetFormID(), base->GetFormID(), false, !factions.empty() && inRuledFaction(actor)});
+        }
+    }
+    std::unordered_set<RE::FormID> scanned;
+    for (const auto& row : loaded) scanned.insert(row.actor);
+    // Someone matched before and not in the list now (unloaded, or in a lower process list though still loaded) stays
+    // while they still match: a faction change can't be seen until then, and walking away is no reason to give their
+    // own outfit back. They are dressed by the rule already, so their record counts as dressed below.
+    std::vector<Tailor::Api::LoadedActor> kept;
+    std::unordered_set<RE::FormID> matched;
+    for (const auto id : _factionMatched) {
+        if (scanned.contains(id) || strangers.contains(id)) continue;
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+        if (!actor || !outfits.IsValidTarget(actor) || factions.empty() || !inRuledFaction(actor)) continue;
+        if (const auto* base = actor->GetActorBase()) kept.push_back({id, base->GetFormID(), true, true});
+        else matched.insert(id);
+    }
+    // Actors placed from one NPC record share its default outfit, through which Tailor dresses them: a faction rule
+    // dresses one of them (Tailor::Api::SharedBaseSkips). A kept match is one Tailor dresses, so no other actor of
+    // their record is matched while they are.
+    std::unordered_map<RE::FormID, int> perBase;
+    for (const auto& row : loaded) ++perBase[row.base];
+    for (const auto& row : kept) ++perBase[row.base];
+    for (auto& row : loaded) {
+        if (perBase[row.base] > 1) row.managed = managed(row.actor);
+    }
+    loaded.insert(loaded.end(), kept.begin(), kept.end());
+    const auto skips = Tailor::Api::SharedBaseSkips(loaded);
+    for (const auto& row : loaded) {
+        if (!row.factionMatched) continue;
+        if (std::ranges::find(skips, row.actor) != skips.end()) {
+            if (_sharedBaseLogged.insert(row.base).second) {
+                logger::info("Situation rules: {:08X} shares its NPC record with another loaded actor Tailor dresses; the faction rule skips it",
+                    row.actor);
+            }
+            continue;
+        }
+        matched.insert(row.actor);
+    }
+
+    std::vector<RE::ActorHandle> evaluate;
+    for (const auto id : matched) {
+        const bool fresh = !_factionMatched.contains(id) || strangers.contains(id);
+        if (!fresh && !requested) continue;
+        // A faction rule dresses them again: a return to their own outfit that waits for their next load is moot.
+        if (fresh) outfits.ForgetReturnToOwnOutfit(id);
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+        // One the poll hasn't seen yet has just loaded: the poll's arrival dresses them once they have settled
+        // (Tailor::Situations::kArrivalSettle), since a dress made as an actor loads in can be undone by the engine.
+        if (actor && actor->Is3DLoaded() && _observedCombatStates.contains(id)) evaluate.push_back(actor->GetHandle());
+    }
+    std::vector<RE::FormID> leavers;
+    for (const auto id : _factionMatched) {
+        if (!matched.contains(id) && !strangers.contains(id)) leavers.push_back(id);
+    }
+    _factionMatched = std::move(matched);
+    // The NPC record of each run-time reference matched, to tell a stranger under the same FormID later.
+    _matchedRecords.clear();
+    for (const auto id : _factionMatched) {
+        if ((id >> 24) != 0xFF) continue;
+        const auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+        if (const auto* base = actor ? actor->GetActorBase() : nullptr) _matchedRecords.emplace(id, base->GetFormID());
+    }
+
+    // Whether another actor of this NPC record is dressed by Tailor (a kept match included): giving one their own
+    // outfit back would undress the other, so they keep the record's.
+    const auto recordDressed = [&](RE::FormID actorId, RE::FormID base) {
+        return std::ranges::any_of(loaded, [&](const Tailor::Api::LoadedActor& row) {
+            return row.base == base && row.actor != actorId && (_factionMatched.contains(row.actor) || managed(row.actor));
+        });
+    };
+    for (const auto id : leavers) {
+        // One the game no longer holds is dropped: nothing is left to dress.
+        auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+        if (!actor || actor->IsDead() || actor->IsChild()) continue;
+        // A per-NPC rule still dresses them: re-evaluated, as the faction rule no longer answers.
+        if (SituationRules::GetSingleton().HasActorRules(id)) {
+            if (actor->Is3DLoaded()) evaluate.push_back(actor->GetHandle());
+            continue;
+        }
+        if (const auto* base = actor->GetActorBase(); base && recordDressed(id, base->GetFormID())) continue;
+        logger::info("Situation rules: {} no longer matches a faction rule; Tailor lets them go", actor->GetDisplayFullName());
+        Tailor::Api::QueueRuleRelease(actor);
+    }
+    for (const auto handle : evaluate) {
+        ScheduleDelayedActorEval(handle, Tailor::Api::NextRuleDelay());
+    }
 }

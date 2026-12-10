@@ -93,6 +93,31 @@ namespace Tailor::Api
             bool ClearOutfitOverride(Tag*, RE::Actor* akActor) { return Api::ClearOutfitOverride(akActor); }
 
             bool EvaluateOutfit(Tag*, RE::Actor* akActor) { return Api::EvaluateOutfit(akActor); }
+
+            bool SetSituationCategory(Tag*, RE::Actor* akActor, RE::BSFixedString asSituation, RE::BSFixedString asCategory)
+            {
+                return Api::SetSituationCategory(akActor, Text(asSituation), Text(asCategory));
+            }
+            bool ClearSituationCategory(Tag*, RE::Actor* akActor, RE::BSFixedString asSituation)
+            {
+                return Api::ClearSituationCategory(akActor, Text(asSituation));
+            }
+            RE::BSFixedString GetSituationCategory(Tag*, RE::Actor* akActor, RE::BSFixedString asSituation)
+            {
+                return RE::BSFixedString(Api::GetSituationCategory(akActor, Text(asSituation)).c_str());
+            }
+            bool SetFactionSituationCategory(Tag*, RE::TESFaction* akFaction, RE::BSFixedString asSituation, RE::BSFixedString asCategory)
+            {
+                return Api::SetFactionSituationCategory(akFaction, Text(asSituation), Text(asCategory));
+            }
+            bool ClearFactionSituationCategory(Tag*, RE::TESFaction* akFaction, RE::BSFixedString asSituation)
+            {
+                return Api::ClearFactionSituationCategory(akFaction, Text(asSituation));
+            }
+            RE::BSFixedString GetFactionSituationCategory(Tag*, RE::TESFaction* akFaction, RE::BSFixedString asSituation)
+            {
+                return RE::BSFixedString(Api::GetFactionSituationCategory(akFaction, Text(asSituation)).c_str());
+            }
         }
 
         // Binds natives on the VM and counts them for the log.
@@ -146,6 +171,13 @@ namespace Tailor::Api
             natives.RegisterFunction("ClearOutfitOverride", "Tailor", Native::ClearOutfitOverride);
 
             natives.RegisterFunction("EvaluateOutfit", "Tailor", Native::EvaluateOutfit);
+
+            natives.RegisterFunction("SetSituationCategory", "Tailor", Native::SetSituationCategory);
+            natives.RegisterFunction("ClearSituationCategory", "Tailor", Native::ClearSituationCategory);
+            natives.RegisterFunction("GetSituationCategory", "Tailor", Native::GetSituationCategory);
+            natives.RegisterFunction("SetFactionSituationCategory", "Tailor", Native::SetFactionSituationCategory);
+            natives.RegisterFunction("ClearFactionSituationCategory", "Tailor", Native::ClearFactionSituationCategory);
+            natives.RegisterFunction("GetFactionSituationCategory", "Tailor", Native::GetFactionSituationCategory);
 
             logger::info("Tailor API: registered {} Papyrus functions", natives.count);
             return true;

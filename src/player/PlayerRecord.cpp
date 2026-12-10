@@ -1,4 +1,5 @@
 #include "player/PlayerRecord.h"
+#include "persistence/AssignmentIdentity.h"
 
 #include <algorithm>
 #include <array>
@@ -33,7 +34,7 @@ namespace Tailor::Player
             if (!data || !value.is_object() || !value.contains("plugin") || !value.contains("id")) return std::nullopt;
             const auto id = value["id"].get<RE::FormID>();
             const auto plugin = value["plugin"].get<std::string>();
-            auto* form = data->LookupForm(id, plugin);
+            auto* form = Tailor::Persistence::LookupFormChecked(data, id, plugin);
             if (!form) {
                 // Its plugin was removed, or no longer has the form, since the game was saved.
                 logger::warn("Player co-save: dropping 0x{:06X} from '{}', which is no longer loaded", id, plugin);
@@ -122,7 +123,7 @@ namespace Tailor::Player
             if (!data || !value.is_object() || !value.contains("plugin") || !value.contains("id")) return std::nullopt;
             WigEntry wig{value["id"].get<RE::FormID>(), value["plugin"].get<std::string>(), value.value("name", std::string{})};
             // A choice, not an item: as NPC rows do, it stays dormant and applies again when the plugin returns.
-            if (!data->LookupForm(wig.formId, wig.plugin)) {
+            if (!Tailor::Persistence::LookupFormChecked(data, wig.formId, wig.plugin)) {
                 logger::warn("Player co-save: keeping wig '{}' (0x{:06X} from '{}') dormant; it is not loaded",
                     wig.name, wig.formId, wig.plugin);
             }
@@ -211,7 +212,8 @@ namespace Tailor::Player
             {"keptWig", EncodeForm(record.wardrobe.keptWig)},
             {"wigCopies", EncodeCopies(record.wardrobe.wigCopies)},
             {"ownGearNote", EncodeCopies(record.wardrobe.ownGearNote)},
-            {"wornOutfitPieces", pieces}};
+            {"wornOutfitPieces", pieces},
+            {"previewActive", record.wardrobe.previewActive}};
         json["wigs"] = EncodeWigs(record.wigs);
         if (record.wakeUp.active) json["wakeUp"] = {record.wakeUp.x, record.wakeUp.y, record.wakeUp.z};
         return json;
@@ -238,6 +240,7 @@ namespace Tailor::Player
         if (const auto kept = DecodeForm(wardrobe.value("keptWig", nlohmann::json()))) record.wardrobe.keptWig = *kept;
         record.wardrobe.wigCopies = DecodeCopies(wardrobe.value("wigCopies", nlohmann::json::array()));
         record.wardrobe.ownGearNote = DecodeCopies(wardrobe.value("ownGearNote", nlohmann::json::array()));
+        record.wardrobe.previewActive = wardrobe.value("previewActive", false);
         // Kept as written, loaded or not: the load compares them with the outfit's own list.
         for (const auto& piece : wardrobe.value("wornOutfitPieces", nlohmann::json::array())) {
             if (piece.is_object() && piece.contains("plugin") && piece.contains("id")) {

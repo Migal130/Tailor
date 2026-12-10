@@ -3,7 +3,33 @@
 Tailor is an SKSE plugin for managing outfits, wigs, hair colors and situation-based looks in Skyrim Special
 Edition and Anniversary Edition, for NPCs and for the player.
 
-Current source version: **4.0.9**
+Current source version: **4.1.0**
+
+## Changes in 4.1.0
+
+- Mod API 1.1: situation category rules. Another mod can say "in this situation, this NPC (or every NPC in this
+  faction) wears a random outfit from this category". Rules follow Tailor's situation order, dress NPCs the player
+  never set up in Tailor, and last until the mod clears them. A rule for one NPC comes before the player's own
+  situation choice for that NPC, and the player's choice comes before a faction rule. Six new Papyrus functions and
+  `ITailorInterface2` for SKSE plugins; see [docs/api/README.md](docs/api/README.md).
+- The Situations page notes "Set by a mod" with the category when a mod's rule dresses that NPC in a situation.
+- Loading a save or starting a new game after dressing a spawned NPC who has since despawned no longer risks a crash,
+  and a wig is no longer removed from an NPC in the same moment it is unequipped (a CBPC / HDT-SMP crash path).
+- Co-save fixes: saving while previewing on the player no longer leaves preview gear on after a load; pack pieces
+  given back on load keep their Hide Helmets and Own Gear state; Hide Helmets keeps its saved helmets through a load;
+  a plugin name that isn't valid UTF-8 no longer stops the co-save from writing.
+- Records from ESL-flagged plugins resolve correctly, and outfit transfers are written through the same safe file
+  writer as the library.
+- Armor without a model and shields Tailor hides no longer count as failed equips; a dress retry is no longer lost
+  while Tailor is open; cancelling a wig cycle keeps a wig whose plugin is missing; the Lesser Power is found without
+  powerofthree's Tweaks; Right Ctrl and Right Alt work as the hotkey modifier.
+- Mod API overrides on despawned or dead NPCs are dropped from the co-save, and a queued API request no longer acts
+  after a load or after a newer request for the same actor.
+- Interface fixes: Delete category for custom categories, Save on Create/Edit only when the outfit can be saved,
+  row-gap clicks and tooltips at any scale, the preview's drag-to-turn, Settings opened from an open rack, dialogs
+  over open menus, the main card's hair color, Add Wigs' plugin name, and controller focus on Hair color and Add Wigs.
+- Performance: lighter situation poll, cell-load and hair-color work with no extra threads, no full-scene sweep on
+  every preview frame, faster sorting, search and redraws for large libraries, and a throttled Custom colors wheel.
 
 ## Changes in 4.0.9
 
@@ -206,10 +232,10 @@ matter when matching duplicates.
 ## Mod API
 
 Other mods can read the player's outfits and categories, build outfits, ask which situation someone is in, dress
-anyone in a Tailor outfit, and hear when outfits or situations change. Papyrus scripts call the `Tailor` script
-(`papyrus/Source/Scripts/Tailor.psc`). SKSE plugins include [`docs/api/TailorAPI.h`](docs/api/TailorAPI.h). The
-reference is [docs/api/README.md](docs/api/README.md), and `tools/api-test/` has a test quest script that calls
-every function.
+anyone in a Tailor outfit, give NPCs or factions a category to dress from in a situation (API 1.1), and hear when
+outfits or situations change. Papyrus scripts call the `Tailor` script (`papyrus/Source/Scripts/Tailor.psc`). SKSE
+plugins include [`docs/api/TailorAPI.h`](docs/api/TailorAPI.h). The reference is
+[docs/api/README.md](docs/api/README.md), and `tools/api-test/` has a test quest script that calls every function.
 
 ## Building
 

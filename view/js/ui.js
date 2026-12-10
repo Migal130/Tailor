@@ -135,11 +135,13 @@
         if (!container._gap) {
             container._gap = e => {
                 if (e.target !== container || !container._list) return;
+                const zoom = T.fit && T.fit.zoom ? T.fit.zoom() : 1;
+                const px = e.clientX / zoom, py = e.clientY / zoom;
                 for (const r of container._list.rows.values()) {
-                    const b = r.getBoundingClientRect();
+                    const b = stageRect(r);
                     if (!b.height || r.disabled) continue;
-                    const gap = (parseFloat(getComputedStyle(r).marginBottom) || 0) * (b.height / (r.offsetHeight || b.height));
-                    if (e.clientX < b.left || e.clientX >= b.right || e.clientY < b.bottom || e.clientY >= b.bottom + gap) continue;
+                    const gap = parseFloat(getComputedStyle(r).marginBottom) || 0;
+                    if (px < b.x || px >= b.x + b.width || py < b.y + b.height || py >= b.y + b.height + gap) continue;
                     e.stopImmediatePropagation();
                     if (e.type === 'click' && e.detail <= 1) r.focus({ preventScroll: true });
                     r.dispatchEvent(new MouseEvent(e.type, { bubbles: true, cancelable: true, detail: e.detail, clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY, button: e.button }));
@@ -346,6 +348,8 @@
     const closeModal = () => { if (activeClose) activeClose(null); };
     function clearToast() { clearTimeout(toastTimer); document.getElementById('toasts').replaceChildren(); }
     function openModal(build) {
+        closeMenu();
+        closeModal();
         const host = document.getElementById('modal');
         host.replaceChildren();
         host.hidden = false;

@@ -6,7 +6,15 @@
     const T = window.Tailor, ui = T.ui, app = T.app;
     const t = (key, values) => T.strings.t(key, values);
     const readOnly = B => !!(B.get('tailorSetLibraryState') || {}).readOnly;
-    const collator = () => new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+    let cachedLang = '', cachedCollator = null;
+    const collator = () => {
+        const lang = document.documentElement.lang || 'en';
+        if (!cachedCollator || cachedLang !== lang) {
+            cachedLang = lang;
+            cachedCollator = new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+        }
+        return cachedCollator;
+    };
     let list = null, editName = null, createButton = null, createNote = null, saveButton = null, renameNote = null;
 
     function render(s, B, zones) {
@@ -45,7 +53,8 @@
         if (!custom.length) box.append(ui.empty(t('empty.noCustomCategories')));
 
         const selected = custom.find(c => c.id === s.category) || null;
-        left.append(ui.eyebrow(t('label.editCategory'), selected ? '' : t('label.selectCategoryAbove')));
+        const editEyebrow = ui.eyebrow(t('label.editCategory'), selected ? '' : t('label.selectCategoryAbove'));
+        left.append(editEyebrow);
         editName = ui.nameField({ placeholder: t('placeholder.categoryName'), value: selected ? s.name : '', cls: 'f-edit', oninput: v => { s.name = v; refreshRename(); } });
         editName.input.disabled = !selected;
         left.append(editName);
@@ -60,7 +69,11 @@
             const taken = sel && !T.text.blank(name) && T.text.categoryNameTaken(all, name, s.category);
             renameNote.hidden = !taken; renameNote.textContent = taken ? t('error.categoryNameTaken', { name: T.text.trim(name) }) : '';
             saveButton.enable(sel && !locked && !T.text.blank(name) && !taken);
+            deleteButton.enable(sel && !locked);
             editName.input.disabled = !sel;
+            let meta = editEyebrow.querySelector('.meta');
+            if (sel && meta) meta.remove();
+            else if (!sel && !meta) editEyebrow.append(ui.h('span', { class: 'meta', text: t('label.selectCategoryAbove') }));
         }
         refreshCreate(); refreshRename();
     }

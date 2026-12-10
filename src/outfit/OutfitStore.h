@@ -22,6 +22,7 @@ public:
     // Whether the last load read the whole file, so changes can be saved. Tailor's screens and the mod API change no
     // outfit while it is false.
     bool SaveAllowed() const;
+    std::uint64_t Revision() const;
 
     // Custom outfit CRUD
     const std::vector<CustomOutfit>& GetOutfits() const;
@@ -84,4 +85,5 @@ private:
     int                       _nextId = 1;
     bool                      _saveAllowed = false;  // A failed or incomplete load must never replace the file.
     mutable std::mutex        _mutex;
+    std::uint64_t             _revision = 0;
 };

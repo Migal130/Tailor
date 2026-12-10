@@ -64,6 +64,7 @@
                 if (mismatch) card.append(ui.h('p', { class: 'sit-note', text: t('hint.mismatch') }));
             }
             if (unfit) card.append(ui.h('p', { class: 'sit-note', text: t('hint.unfit', { sex: target.sex === 'male' ? t('label.female') : t('label.male') }) }));
+            if (!s.wigs && data[key + 'Rule']) card.append(ui.h('p', { class: 'sit-note', text: t('hint.ruleSet', { category: data[key + 'Rule'] }) }));
             card.addEventListener('focusin', () => { focus = n; });
             scroll.append(card);
             if (s.pickerSituation === n) {

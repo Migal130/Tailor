@@ -60,7 +60,9 @@
     }
     function navigate(s, page, wigs, emit) {
         if (page === 'settings' && s.page !== 'settings') {
-            s.settingsReturn = s.page === 'create' ? 'library' : s.page;
+            s.settingsReturn = s.page === 'create' ? 'library'
+                : s.page === 'cycle' ? (s.situation ? 'situations' : 'main')
+                : s.page;
             s.settingsReturnWigs = s.wigs;
         }
         const returning = page === 'library' && librarySubpage(s.page) && s.libraryStashed && s.libraryWigs === wigs;
@@ -178,6 +180,7 @@
             }
             case 'tailorCycleUnavailable': {
                 if (s.page !== 'cycle') return null;
+                if (value && typeof value === 'object' && 'categoryId' in value && value.categoryId !== s.rackId) return null;
                 s.page = s.situation ? 'situations' : 'main';
                 s.situation = 0;
                 s.rackId = null;

@@ -3,8 +3,9 @@
 // The versioned C++ interface Tailor gives other SKSE plugins through the export RequestTailorInterface
 // (TailorAPI.cpp), implemented in CppInterface.cpp over the core in ModApi.h. docs/api/TailorAPI.h, the header
 // mod authors copy, holds an identical copy of everything from StringCallback to the end of ITailorInterface1,
-// with the notes that document it (ModApiContractTests checks the copy): change both together. Version 1 is
-// frozen once released; additions come as a new interface version. The RE:: types come from pch.h.
+// followed by the copy of ITailorInterface2 (TailorInterface2.h), with the notes that document it
+// (ModApiContractTests checks the copy): change both together. Version 1 is frozen once released; additions
+// come as a new interface version. The RE:: types come from pch.h.
 namespace TailorAPI
 {
     // Receives a string from Tailor: UTF-8, valid until the callback returns. context is the pointer you gave
@@ -363,7 +364,8 @@ namespace TailorAPI
         // choice for it, rather than falling back to a random outfit from the situation's pool. Where they are now
         // doesn't matter, and neither do a mod's override or situation wigs; an outfit Tailor falls back to when a
         // situation has none of its own doesn't count ("home" doesn't count a town outfit); asking never picks
-        // today's random outfit.
+        // today's random outfit. From API 1.1, a situation category rule a mod set for the NPC counts as their
+        // choice for that situation, when a category outfit fits them.
         // Same as Tailor.HasSituation in Papyrus. Required API version: 1.0. Game thread only.
         // - actor: the person, the player or an NPC
         // - situation: "adventuring", "town", "home", "sleep", "swimming" or "warm" (any capitals)

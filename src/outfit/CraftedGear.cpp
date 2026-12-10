@@ -1,5 +1,6 @@
 #include "outfit/CraftedGear.h"
 #include "outfit/Utf8.h"
+#include "persistence/AssignmentIdentity.h"
 
 #include <algorithm>
 #include <cmath>
@@ -138,7 +139,7 @@ namespace Tailor::Outfits
         auto built = piece;
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
         std::erase_if(built.effects, [dataHandler](const CraftedEffect& e) {
-            return !dataHandler || !dataHandler->LookupForm<RE::EffectSetting>(e.formId, e.plugin);
+            return !Tailor::Persistence::LookupFormChecked<RE::EffectSetting>(dataHandler, e.formId, e.plugin);
         });
         // No enchantment is made without an effect, so no charge either.
         if (built.effects.empty()) built.charge = 0;
@@ -153,7 +154,7 @@ namespace Tailor::Outfits
 
         RE::BSTArray<RE::Effect> effects;
         for (const auto& e : piece.effects) {
-            auto* base = dataHandler->LookupForm<RE::EffectSetting>(e.formId, e.plugin);
+            auto* base = Tailor::Persistence::LookupFormChecked<RE::EffectSetting>(dataHandler, e.formId, e.plugin);
             if (!base) {
                 logger::warn("CraftedGear: effect {:06X} from '{}' isn't loaded; the piece is enchanted without it", e.formId, e.plugin);
                 continue;
@@ -201,7 +202,7 @@ namespace Tailor::Outfits
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
         if (!dataHandler) return lines;
         for (const auto& e : piece.effects) {
-            const auto* base = dataHandler->LookupForm<RE::EffectSetting>(e.formId, e.plugin);
+            const auto* base = Tailor::Persistence::LookupFormChecked<RE::EffectSetting>(dataHandler, e.formId, e.plugin);
             const auto name = base ? SanitizeUtf8(base->GetFullName()) : std::string{};
             if (name.empty()) continue;
             lines.push_back(e.magnitude > 0 ? std::format("{} +{}", name, Number(e.magnitude)) : name);

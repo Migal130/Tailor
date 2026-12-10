@@ -5,6 +5,7 @@
 #include "wig/WigLibrary.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace Tailor::Player
@@ -90,13 +91,21 @@ namespace Tailor::Player
             std::unordered_set<RE::TESObjectARMO*> wigs;
             for (auto* wig : WigLibrary::GetSingleton().ResolvedWigs()) wigs.insert(wig);
 
+            std::unordered_map<RE::TESBoundObject*, RE::InventoryEntryData*> entriesByObj;
+            if (auto* inventory = player->GetInventoryChanges(); inventory && inventory->entryList) {
+                for (auto* entry : *inventory->entryList) {
+                    if (entry && entry->object) entriesByObj.emplace(entry->object, entry);
+                }
+            }
+
             for (const auto& [object, total] : player->GetInventoryCounts()) {
                 auto* armor = object ? object->As<RE::TESObjectARMO>() : nullptr;
                 if (!armor || total <= 0 || wigs.contains(armor) || !armor->GetFile(0)) continue;
                 if ((armor->formFlags & RE::TESObjectARMO::RecordFlags::kNonPlayable) != 0) continue;
                 const char* name = armor->GetName();
                 if (!name || !*name) continue;
-                auto* entry = EntryOf(player, armor);
+                const auto entryIt = entriesByObj.find(armor);
+                auto* entry = entryIt != entriesByObj.end() ? entryIt->second : nullptr;
                 if (entry && entry->IsQuestObject()) continue;
                 std::int32_t inLists = 0;
                 if (entry && entry->extraLists) {
@@ -187,10 +196,23 @@ namespace Tailor::Player
         // Back into every record the copy came from: the wardrobe's, Hide Helmets' ledger, or both.
         void Enter(RE::Actor* player, PackOrigin origin, bool helmets, const CopyKey& key)
         {
-            if (origin == PackOrigin::Helmets || helmets)
-                SituationHelmets::GetSingleton().EnterCopy(player->GetFormID(), {key.form, key.owner, key.unique});
-            if (origin == PackOrigin::OwnGear || origin == PackOrigin::OwnGearNote)
+            if (origin == PackOrigin::Helmets || helmets) {
+                SituationHelmets::GetSingleton().EnterCopy(player->GetFormID(), {key.form, key.owner, key.unique},
+                    PlayerWardrobe::GetSingleton().WornOutfitId());
+            }
+            if (origin == PackOrigin::OwnGear || origin == PackOrigin::OwnGearNote) {
                 PlayerWardrobe::GetSingleton().EnterCopy(origin, key);
+                if (origin == PackOrigin::OwnGear && !helmets) {
+                    const auto state = PlayerWardrobe::GetSingleton().State();
+                    if (!state.ownGearRecorded && state.wornOutfitId == 0) {
+                        if (auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(key.form)) {
+                            if (auto* extra = Find(player, armor, key)) {
+                                RE::ActorEquipManager::GetSingleton()->EquipObject(player, armor, extra, 1, nullptr, false, false, false, true);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -204,13 +226,13 @@ namespace Tailor::Player
     {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return {};
-        std::vector<ArmorItem> copies;
+        std::vector<PackRow> stacks;
         for (const auto& copy : Listing(player)) {
             const auto item = ItemOf(copy.armor, copy.crafted);
-            if (!item) continue;
-            for (std::int32_t i = 0; i < copy.count; ++i) copies.push_back(*item);
+            if (!item || copy.count <= 0) continue;
+            stacks.push_back({*item, copy.count});
         }
-        return GroupRows(copies);
+        return GroupCounts(stacks);
     }
 
     PlayerPack::TakeResult PlayerPack::Take(const ArmorItem& piece)

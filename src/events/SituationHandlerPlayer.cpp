@@ -178,7 +178,8 @@ void SituationHandler::ApplyPlayerSituation(RE::Actor* player, PlayerTrigger tri
 
     // Only another outfit than the one worn goes on, so a load changes nothing the save shows, unless
     // the worn outfit's pieces were edited since, in another save.
-    if (outfitId != Tailor::Player::kKeepOutfit && (trigger == PlayerTrigger::Redress || wardrobe.WornOutfitId() != outfitId ||
+    if (outfitId != Tailor::Player::kKeepOutfit && (trigger == PlayerTrigger::Redress ||
+            wardrobe.State().previewActive || wardrobe.WornOutfitId() != outfitId ||
             OutfitManager::GetSingleton().PlayerOutfitPiecesChanged(outfitId))) {
         auto& mgr = OutfitManager::GetSingleton();
         bool dressed = false;

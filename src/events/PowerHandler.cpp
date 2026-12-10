@@ -5,9 +5,14 @@
 #include "PreferenceStore.h"
 #include "ui/TailorUI.h"
 
+#include <atomic>
+
 namespace
 {
     constexpr auto kTailorPowerEditorID = "Tailor_PowerUI";
+    constexpr RE::FormID kTailorPowerLocalID = 0x801;
+    constexpr auto kTailorPowerPlugin = "Tailor.esp";
+    std::atomic<RE::SpellItem*> sCachedPower{nullptr};
 }
 
 PowerHandler& PowerHandler::GetSingleton()
@@ -25,6 +30,7 @@ void PowerHandler::Register()
     }
 
     sourceHolder->AddEventSink<RE::TESSpellCastEvent>(&GetSingleton());
+    (void)LookupTailorPower();
     logger::info("PowerHandler registered");
 }
 
@@ -114,5 +120,19 @@ RE::BSEventNotifyControl PowerHandler::ProcessEvent(
 
 RE::SpellItem* PowerHandler::LookupTailorPower()
 {
-    return RE::TESForm::LookupByEditorID<RE::SpellItem>(kTailorPowerEditorID);
+    if (auto* cached = sCachedPower.load(std::memory_order_acquire)) {
+        return cached;
+    }
+
+    RE::SpellItem* spell = nullptr;
+    if (auto* data = RE::TESDataHandler::GetSingleton()) {
+        spell = data->LookupForm<RE::SpellItem>(kTailorPowerLocalID, kTailorPowerPlugin);
+    }
+    if (!spell) {
+        spell = RE::TESForm::LookupByEditorID<RE::SpellItem>(kTailorPowerEditorID);
+    }
+    if (spell) {
+        sCachedPower.store(spell, std::memory_order_release);
+    }
+    return spell;
 }

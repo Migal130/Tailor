@@ -94,8 +94,21 @@ namespace Tailor::Preview
         return true;
     }
 
+    void PreviewScene::RefreshProtectedAncestors()
+    {
+        _protectedAncestors.clear();
+        for (const RE::NiAVObject* root : std::array<const RE::NiAVObject*, 2>{_actorRoot.get(), _stage.get()}) {
+            for (const RE::NiAVObject* node = root; node; node = node->parent) {
+                _protectedAncestors.insert(node);
+            }
+        }
+    }
+
     bool PreviewScene::Protected(const RE::NiAVObject* node) const
     {
+        if (!node) return false;
+        if (_protectedAncestors.contains(node)) return true;
+        if (_inHideBranch) return false;
         return AncestorOrSelf(node, _actorRoot.get()) || AncestorOrSelf(_actorRoot.get(), node) ||
             AncestorOrSelf(node, _stage.get()) || AncestorOrSelf(_stage.get(), node) ||
             netimmerse_cast<const RE::NiLight*>(node);
@@ -155,6 +168,13 @@ namespace Tailor::Preview
 
     void PreviewScene::Sweep(RE::Actor* actor)
     {
+        RefreshProtectedAncestors();
+        struct HideBranchScope
+        {
+            bool& flag;
+            explicit HideBranchScope(bool& f) : flag(f) { flag = true; }
+            ~HideBranchScope() { flag = false; }
+        } scope{_inHideBranch};
         HideBranch(_scene.get());
         // Portal shared geometry and exterior terrain have additional entry
         // points into rendering; a sweep of placed references cannot reach them.
@@ -330,6 +350,7 @@ namespace Tailor::Preview
         _actorRoot.reset(root);
         if (!Fit(camera, approach, center, distance, fov)) return false;
         ReleaseDetachedDrawNodes();
+        RefreshProtectedAncestors();
         // Leave scene/sky fog to Skyrim. The frame probe found scene fog reset
         // before every tick; CursorMenu must not compete with those updates.
         HideWorldFeeders();
@@ -349,6 +370,8 @@ namespace Tailor::Preview
     void PreviewScene::End() noexcept
     {
         if (_logged) logger::info("Tailor preview background: world feeder visibility reasserted {} time(s)", _worldFeederReculls);
+        _inHideBranch = false;
+        _protectedAncestors.clear();
         _hidden.Restore();
         _weapons.Restore();
         for (auto& [node, hold] : _alwaysDraw) node->GetFlags().reset(RE::NiAVObject::Flag::kAlwaysDraw);

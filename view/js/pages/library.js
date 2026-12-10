@@ -13,7 +13,15 @@
     // dialog are open; forgotten when the outfit is still there after them (the dialog was cancelled).
     let deleteAt = null;
 
-    const collator = () => new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+    let cachedLang = '', cachedCollator = null;
+    const collator = () => {
+        const lang = document.documentElement.lang || 'en';
+        if (!cachedCollator || cachedLang !== lang) {
+            cachedLang = lang;
+            cachedCollator = new Intl.Collator(document.documentElement.lang || 'en', { sensitivity: 'base', numeric: true });
+        }
+        return cachedCollator;
+    };
     const byName = (a, b) => collator().compare(a.name || '', b.name || '');
     const sexOf = o => typeof o.sex === 'number' ? o.sex : -1;
     const targetSex = target => target.sex === 'male' ? 0 : target.sex === 'female' ? 1 : -1;
@@ -78,11 +86,17 @@
             options: () => [{ value: null, label: t('option.allSexes'), selected: s.librarySex === null || s.librarySex === undefined }, ...[-1, 1, 0].map(sex => ({ value: sex, label: sexLabel(sex), tint: sexTint(sex), selected: s.librarySex === sex }))],
             onChange: value => { s.librarySex = value; app.forgetScroll(); app.render(); } }));
         // Typing only swaps the rows, so the field keeps its focus and caret (and an IME its composition).
-        const search = ui.field({ placeholder: t('placeholder.searchOutfits'), icon: 'search', value: s.search, cls: 'f-search', oninput: v => { s.search = v; renderRows(); } });
+        let searchTimer = 0;
+        const box = ui.h('div', { class: 'outfit-rows' });
+        const scheduleSearch = () => {
+            clearTimeout(searchTimer);
+            if (outfits.length <= 50) renderRows();
+            else searchTimer = setTimeout(() => { if (box.isConnected) renderRows(); }, 90);
+        };
+        const search = ui.field({ placeholder: t('placeholder.searchOutfits'), icon: 'search', value: s.search, cls: 'f-search', oninput: v => { s.search = v; scheduleSearch(); } });
         filters.append(search);
         left.append(filters);
 
-        const box = ui.h('div', { class: 'outfit-rows' });
         left.append(box);
         let items = [];
         box.addEventListener('click', e => { const r = e.target.closest('.row'); if (r && !e.target.closest('.row-actions')) { const item = items.find(i => String(i.id) === r.dataset.id); if (item) previewOutfit(s, B, item.outfit); } });
@@ -143,15 +157,18 @@
         const renderRows = () => {
             if (!cat) { box.replaceChildren(ui.empty(t('empty.chooseWigCategory'))); list = null; return; }
             const wigs = (cat.wigs || []).filter(w => !s.search || T.text.fold(w.name).includes(T.text.fold(s.search)));
-            items = wigs.map(w => ({
-                id: key(w), name: w.name, wig: w, cls: 'wig',
-                actions: [
-                    ui.select({ label: t('placeholder.moveTo'), cls: 'is-placeholder move-to', width: 180,
-                        options: () => cats.filter(d => d.index !== cat.index).map(d => ({ value: d.index, label: d.name })),
-                        onChange: to => app.emit('wiggyMoveWig', Object.assign({}, w, { fromCategory: cat.index, toCategory: to })) }),
-                    ui.button({ label: '', icon: 'x', cls: 'round sm', tone: 'danger', title: t('button.remove'), onClick: () => app.emit('wiggyRemoveWig', Object.assign({}, w, { category: cat.index })) })
-                ]
-            }));
+            items = wigs.map(w => {
+                const id = key(w);
+                return {
+                    id, name: w.name, wig: w, cls: 'wig',
+                    actions: [
+                        ui.select({ label: t('placeholder.moveTo'), cls: 'is-placeholder move-to', width: 180, mlId: 'wig:' + id + ':move',
+                            options: () => cats.filter(d => d.index !== cat.index).map(d => ({ value: d.index, label: d.name })),
+                            onChange: to => app.emit('wiggyMoveWig', Object.assign({}, w, { fromCategory: cat.index, toCategory: to })) }),
+                        ui.button({ label: '', icon: 'x', cls: 'round sm', tone: 'danger', title: t('button.remove'), mlId: 'wig:' + id + ':remove', onClick: () => app.emit('wiggyRemoveWig', Object.assign({}, w, { category: cat.index })) })
+                    ]
+                };
+            });
             list = ui.list(box, items, { selectedId: s.previewId, emptyText: t('empty.noWigs'), onOpen: preview });
         };
         renderRows();

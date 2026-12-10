@@ -1,7 +1,16 @@
 #include "outfit/PreviewEquipmentDiagnostics.h"
 
+#include <Windows.h>
+
 namespace Tailor::Outfits
 {
+    bool PreviewDiagnosticsEnabled()
+    {
+        static const bool enabled = GetPrivateProfileIntA(
+            "Debug", "PreviewDiagnostics", 0, "Data/SKSE/Plugins/Tailor.ini") != 0;
+        return enabled;
+    }
+
     namespace
     {
         using Json = nlohmann::json;
@@ -29,7 +38,7 @@ namespace Tailor::Outfits
 
     void LogPreviewEquipment(RE::Actor* actor, std::string_view phase, std::uint64_t generation)
     {
-        if (!actor) return;
+        if (!actor || !PreviewDiagnosticsEnabled()) return;
         try {
             auto* npc = actor->GetActorBase();
             auto* inventory = actor->GetInventoryChanges(true);  // no initialization

@@ -3,6 +3,7 @@
 #include "preview/VisibilityLedger.h"
 #include <array>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Tailor::Preview
 {
@@ -19,6 +20,7 @@ namespace Tailor::Preview
     private:
         bool Fit(const RE::NiPoint3& camera, const RE::NiPoint3& approach,
             const RE::NiPoint3& center, float distance, float fov);
+        void RefreshProtectedAncestors();
         bool Protected(const RE::NiAVObject* node) const;
         void HideBranch(RE::NiAVObject* node);
         void KeepActorVisible(RE::NiAVObject* node);
@@ -42,6 +44,8 @@ namespace Tailor::Preview
         RE::NiPoint3 _lastCamera{}, _lastApproach{};
         std::uint64_t _worldFeederReculls{0};
         RE::TESObjectCELL* _cell{nullptr}; // identity only, session ends on cell change
+        std::unordered_set<const RE::NiAVObject*> _protectedAncestors;
+        bool _inHideBranch{false};
         bool _logged{false};
         bool _backdropMissing{false};
     };

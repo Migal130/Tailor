@@ -92,8 +92,16 @@ namespace Tailor::Player
         Instance Find(RE::Actor* actor, const CopyKey& key)
         {
             if (!key.unique) return {};
-            for (const auto& copy : Copies(actor)) {
-                if (const auto found = KeyOf(copy); found && *found == key) return copy;
+            auto* inventory = actor ? actor->GetInventoryChanges() : nullptr;
+            if (!inventory || !inventory->entryList) return {};
+            for (auto* entry : *inventory->entryList) {
+                auto* armor = entry && entry->object ? entry->object->As<RE::TESObjectARMO>() : nullptr;
+                if (!armor || armor->GetFormID() != key.form || !entry->extraLists) continue;
+                for (auto* extra : *entry->extraLists) {
+                    if (!extra) continue;
+                    const Instance copy{armor, extra};
+                    if (const auto found = KeyOf(copy); found && *found == key) return copy;
+                }
             }
             return {};
         }
@@ -384,6 +392,7 @@ namespace Tailor::Player
         const bool complete = DressItems(player, items, crafted);
         _state.wornOutfitId = outfitId;
         _state.wornOutfitPieces = std::move(pieces);
+        _state.previewActive = false;
         return complete;
     }
 
@@ -393,6 +402,7 @@ namespace Tailor::Player
         if (!player) return false;
         _state.wornOutfitId = 0;
         _state.wornOutfitPieces.clear();
+        _state.previewActive = false;
         // Tailor never dressed the player: what they wear is their own.
         if (!_state.ownGearRecorded) return true;
         for (const auto& key : TagWornGear(player, _state.keptWig)) {
@@ -547,6 +557,7 @@ namespace Tailor::Player
             _state.tailorCopies = std::move(kept);
             _state.wornOutfitId = outfitId;
             _state.wornOutfitPieces = std::move(pieces);
+            _state.previewActive = false;
             return true;
         }
         // Put back exactly what was worn before the preview.
@@ -572,6 +583,7 @@ namespace Tailor::Player
         snapshot.state.keptWig = _state.keptWig;
         snapshot.state.wigCopies = _state.wigCopies;
         _state = std::move(snapshot.state);
+        _state.previewActive = false;
         _chosen.clear();
         _takenOff.clear();
         return complete;
@@ -598,7 +610,9 @@ namespace Tailor::Player
     WardrobeState PlayerWardrobe::State() const
     {
         std::lock_guard lock(_mutex);
-        return _state;
+        auto state = _state;
+        state.previewActive = _state.previewActive || _preview.has_value();
+        return state;
     }
 
     std::vector<CopyKey> PlayerWardrobe::TakenOff() const

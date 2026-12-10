@@ -10,6 +10,7 @@
 #include "outfit/OutfitSnapshot.h"
 #include "events/SwimmingPolicy.h"
 #include "events/OutfitOverridePolicy.h"
+#include "api/SituationRulePolicy.h"
 #include "player/PlayerSituationPolicy.h"
 
 class SituationHandler : public RE::BSTEventSink<RE::TESActorLocationChangeEvent>,
@@ -50,6 +51,9 @@ public:
     // Whether the actor's own choice would dress them for this situation, without picking one: a fixed outfit they
     // can wear (for Adventuring, one their armor type allows), or Random with an outfit they can wear in the pool.
     bool HasSituationChoice(RE::FormID actorId, OutfitSituation situation) const;
+    // The category id of the mod's rule that answers this situation for them (a per-NPC rule, or the newest faction
+    // rule that fits, unless their own choice comes first); 0 for none. Never rolls a pick.
+    int RuleNoteCategory(RE::FormID actorId, OutfitSituation situation) const;
     std::optional<int> GetAppliedOutfitId(RE::FormID actorId) const;
     // The Tailor outfit this person wears now, without evaluating a situation: the player's as the wardrobe
     // has it; for an NPC the situation flow dresses (DressedBySituations), as it last put it on; else a mod's
@@ -76,6 +80,15 @@ public:
     // Where the player woke up in their Sleep outfit travels in each save's co-save.
     Tailor::Player::PlayerWakeUp ExportPlayerWakeUp() const;
     void ImportPlayerWakeUp(const Tailor::Player::PlayerWakeUp& note);
+
+    // --- Situation category rules (mod API 1.1) ---
+    // A mod's rules dress this NPC: a per-NPC rule, or the faction scan matched them.
+    bool RuleDressed(RE::FormID actorId) const;
+    // A faction rule was set or cleared: the next poll scans the loaded actors at once and re-evaluates every one
+    // it matches.
+    void RequestFactionScan();
+    // Whether the actor is in a faction some faction rule names, whether or not the scan has matched them yet.
+    bool InRuledFaction(RE::Actor* actor) const;
 
 private:
     SituationHandler() = default;
@@ -159,6 +172,7 @@ private:
     std::unordered_map<RE::FormID, int> _appliedOutfitIds;
     // How many times in a row each NPC's failed dress has been made again (Tailor::Situations::JudgeDressAudit).
     std::unordered_map<RE::FormID, unsigned> _dressRetries;
+    std::unordered_map<RE::FormID, RE::ActorHandle> _pendingDressRetries;
     std::unordered_map<RE::FormID, int> _automaticRetryCounts;
     std::unordered_set<RE::FormID> _automaticRetryPending;
 
@@ -171,8 +185,42 @@ private:
         RandomSlotState slots[kLastOutfitSituation];  // indexed by (int)OutfitSituation - 1
     };
     std::unordered_map<RE::FormID, ActorRandomState> _randomStates;
+    // The rules' daily picks, kept apart from the person's own Random: an own Random whose pool is empty resets its
+    // slot, which must never make a rule's pick roll again.
+    std::unordered_map<RE::FormID, ActorRandomState> _rulePickStates;
 
     int ResolveRandomOutfit(RE::FormID actorId, OutfitSituation situation);
+    // Today's pick from the pool for this NPC and situation, kept in `states`: kept until the next day or until it
+    // leaves the pool, and a new one avoids repeating the last. Tailor's own Random keeps its picks in _randomStates,
+    // the rules theirs in _rulePickStates.
+    int PickDaily(std::unordered_map<RE::FormID, ActorRandomState>& states, RE::FormID actorId, OutfitSituation situation,
+        const std::vector<int>& pool);
+    // A rule's category's outfits this NPC can wear (no armor-type filter), and today's pick from them; 0 when none
+    // fits, which leaves the rule's daily state alone.
+    std::vector<int> RulePool(RE::FormID actorId, int categoryId) const;
+    int RulePick(RE::FormID actorId, OutfitSituation situation, int categoryId);
+    // The chain's two rule callbacks: the per-NPC rule, and the newest matching faction rule with an outfit that fits.
+    int ActorRulePick(RE::FormID actorId, OutfitSituation situation);
+    int FactionRulePick(RE::FormID actorId, OutfitSituation situation);
+    // Whether a per-NPC rule or a matching faction rule would answer this situation's own link, without picking.
+    bool HasRuleChoice(RE::FormID actorId, OutfitSituation situation) const;
+    // The person's own fixed or random choice would dress them for this situation, without picking.
+    bool HasOwnSituationChoice(RE::FormID actorId, OutfitSituation situation) const;
+    // The faction rules for this situation whose faction the NPC is in; none unless the scan matched them.
+    std::vector<Tailor::Api::FactionRuleEntry> MatchingFactionRules(RE::FormID actorId, OutfitSituation situation) const;
+    // The poll's faction scan: about once a second, or at once after RequestFactionScan.
+    void ScanFactionRules();
+    // Whether another actor of this one's NPC record is dressed by Tailor (a faction match, an assignment, an override
+    // or a per-NPC rule), so the record's default outfit is theirs.
+    bool RecordDressedByAnother(RE::Actor* actor) const;
+    // Loaded NPCs a faction rule dresses, as the scan last found them; an unloaded one stays while they still match.
+    std::unordered_set<RE::FormID> _factionMatched;
+    // The NPC record of each run-time reference (0xFF) in _factionMatched, to tell a stranger who took its FormID.
+    std::unordered_map<RE::FormID, RE::FormID> _matchedRecords;
+    unsigned _factionScanPolls = 0;
+    std::atomic<bool> _factionScanRequested{false};
+    // NPC records whose shared-record skip has been logged this session.
+    std::unordered_set<RE::FormID> _sharedBaseLogged;
     std::vector<int> RandomPool(RE::FormID actorId, OutfitSituation situation) const;
     static float GetGameDaysPassed();
     std::mt19937 _rng{ std::random_device{}() };

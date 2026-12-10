@@ -54,6 +54,7 @@ void OutfitStore::Load()
                 _outfits.clear();
                 _nextId = 1;
                 _saveAllowed = true;
+                ++_revision;
                 return;
             }
 
@@ -112,6 +113,7 @@ void OutfitStore::Load()
             _outfits = std::move(parsed);
             _nextId = nextId.value_or(kNoIdLeft);
             _saveAllowed = complete;
+            ++_revision;
             logger::info("OutfitStore: loaded {} custom outfits (nextId={})", _outfits.size(), _nextId);
 
             // Only a complete load changes anything, and one save after the lock writes it all.
@@ -201,6 +203,12 @@ bool OutfitStore::SaveAllowed() const
     return _saveAllowed;
 }
 
+std::uint64_t OutfitStore::Revision() const
+{
+    std::lock_guard lock(_mutex);
+    return _revision;
+}
+
 bool OutfitStore::RenumberDuplicateIds(const std::filesystem::path& path)
 {
     std::unordered_set<int> seen;
@@ -278,6 +286,7 @@ int OutfitStore::AddOutfit(const std::string& name, const std::vector<ArmorItem>
 
     int id = outfit.id;
     _outfits.push_back(std::move(outfit));
+    ++_revision;
 
     logger::info("OutfitStore: created outfit '{}' (id={}, {} items, {})", trimmed, id, items.size(), OutfitSexName(sex));
     return id;
@@ -292,6 +301,7 @@ bool OutfitStore::DiscardNewOutfit(int id)
     }
     logger::info("OutfitStore: took back outfit '{}' (id={}); it could not be saved", _outfits.back().name, id);
     _outfits.pop_back();
+    ++_revision;
     return true;
 }
 
@@ -312,6 +322,7 @@ bool OutfitStore::UpdateOutfit(int id, const std::string& name, const std::vecto
             outfit.name = trimmed;
             outfit.items = items;
             outfit.sex = sex;
+            ++_revision;
             logger::info("OutfitStore: updated outfit '{}' (id={}, {} items, {})", trimmed, id, items.size(), OutfitSexName(sex));
             return true;
         }
@@ -357,6 +368,7 @@ bool OutfitStore::DeleteOutfit(int id)
         if (it->id == id) {
             logger::info("OutfitStore: deleted outfit '{}' (id={})", it->name, id);
             _outfits.erase(it);
+            ++_revision;
             return true;
         }
     }
@@ -375,6 +387,7 @@ OutfitStore::SexTagResult OutfitStore::SetOutfitSex(const std::vector<int>& ids,
         outfit.sex = sex;
         result.changed.push_back(outfit.id);
     }
+    if (!result.changed.empty()) ++_revision;
     logger::info("OutfitStore: set {} outfit(s) to {}; {} changed", result.tagged, OutfitSexName(sex), result.changed.size());
     return result;
 }

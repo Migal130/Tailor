@@ -1,7 +1,9 @@
 #include "api/ModApi.h"
 
+#include "DelayedTask.h"
 #include "api/ModApiPolicy.h"
 #include "api/ModOverrides.h"
+#include "api/SituationRules.h"
 #include "api/TailorInterface1.h"
 #include "events/CellHandler.h"
 #include "events/SituationHandler.h"
@@ -16,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <optional>
 #include <random>
 #include <unordered_map>
@@ -100,10 +103,28 @@ namespace Tailor::Api
             return a.formId == b.formId && SameName(a.plugin, b.plugin);
         }
 
+        std::atomic<std::uint64_t> sLoadGeneration{0};
+        // Game-thread only, beside sSeen: incremented on every queued actor task so stale clears/re-dresses are ignored.
+        std::unordered_map<RE::FormID, std::uint64_t> sActorTaskToken;
+
+        std::uint64_t NextActorToken(RE::FormID actorId)
+        {
+            return ++sActorTaskToken[actorId];
+        }
+
+        bool TaskCurrent(std::uint64_t generation, RE::FormID actorId, std::uint64_t token)
+        {
+            if (generation != sLoadGeneration.load(std::memory_order_relaxed)) return false;
+            const auto it = sActorTaskToken.find(actorId);
+            return it != sActorTaskToken.end() && it->second == token;
+        }
+
         // An open Tailor shows the change. Both run on the game thread, where the UI is published from.
         void RefreshOutfits()
         {
-            SKSE::GetTaskInterface()->AddTask([] {
+            const auto generation = sLoadGeneration.load(std::memory_order_relaxed);
+            SKSE::GetTaskInterface()->AddTask([generation] {
+                if (generation != sLoadGeneration.load(std::memory_order_relaxed)) return;
                 auto& ui = TailorUI::GetSingleton();
                 if (!ui.IsOpen()) return;
                 ui.SendOutfits();
@@ -113,7 +134,9 @@ namespace Tailor::Api
 
         void RefreshLibrary()
         {
-            SKSE::GetTaskInterface()->AddTask([] {
+            const auto generation = sLoadGeneration.load(std::memory_order_relaxed);
+            SKSE::GetTaskInterface()->AddTask([generation] {
+                if (generation != sLoadGeneration.load(std::memory_order_relaxed)) return;
                 auto& ui = TailorUI::GetSingleton();
                 if (!ui.IsOpen()) return;
                 ui.SendOutfits();
@@ -125,7 +148,11 @@ namespace Tailor::Api
         // Whoever wears the outfit is dressed again, on the game thread.
         void RefitOutfits(int outfitId)
         {
-            SKSE::GetTaskInterface()->AddTask([outfitId] { OutfitManager::GetSingleton().RefitOutfits({outfitId}); });
+            const auto generation = sLoadGeneration.load(std::memory_order_relaxed);
+            SKSE::GetTaskInterface()->AddTask([outfitId, generation] {
+                if (generation != sLoadGeneration.load(std::memory_order_relaxed)) return;
+                OutfitManager::GetSingleton().RefitOutfits({outfitId});
+            });
         }
 
         bool HasActor(RE::Actor* actor)
@@ -151,6 +178,30 @@ namespace Tailor::Api
             return false;
         }
 
+        // Whether any of these outfits fits the NPC's sex.
+        bool AnyFits(const std::vector<int>& ids, RE::Actor* actor)
+        {
+            const int sex = OutfitManager::GetNpcSex(actor);
+            return std::ranges::any_of(ids, [sex](int id) { return OutfitStore::GetSingleton().Fits(id, sex); });
+        }
+
+        // The situation argument of a rule function as OutfitSituation's 1..6. With allowAll, one that is empty after
+        // trimming means every situation (0), for the clears. Any other name logs and gives nothing.
+        std::optional<int> RuleSituation(std::string_view situation, bool allowAll)
+        {
+            if (allowAll && ApiName(situation).empty()) return 0;
+            const auto parsed = SituationFromName(situation);
+            if (!parsed) logger::info("Tailor API: '{}' is not a situation (adventuring, town, home, sleep, swimming or warm)", situation);
+            return parsed;
+        }
+
+        bool HasFaction(RE::TESFaction* faction)
+        {
+            if (faction) return true;
+            logger::info("Tailor API: no faction given");
+            return false;
+        }
+
         // An outfit the actor can wear from these, picked at random; 0 when none fits.
         int RandomFitting(const std::vector<int>& ids, RE::Actor* actor)
         {
@@ -169,9 +220,12 @@ namespace Tailor::Api
         // through the situation flow (which dresses anyone it has an override for). Each caller queues
         // this task on the game thread. Someone open in Tailor's outfit editor is dressed by the editor
         // when it closes.
-        auto Dress(RE::ActorHandle handle)
+        auto Dress(RE::ActorHandle handle, RE::FormID actorId)
         {
-            return [handle] {
+            const auto generation = sLoadGeneration.load(std::memory_order_relaxed);
+            const auto token = NextActorToken(actorId);
+            return [handle, actorId, generation, token] {
+                if (!TaskCurrent(generation, actorId, token)) return;
                 const auto ref = handle.get();
                 auto* actor = ref.get();
                 if (!actor || OutfitManager::GetSingleton().IsCreateSessionActor(actor)) return;
@@ -238,7 +292,7 @@ namespace Tailor::Api
 
     float GetApiVersion()
     {
-        return 1.0f;
+        return 1.1f;
     }
 
     bool DoesOutfitExist(std::string_view outfit)
@@ -489,7 +543,8 @@ namespace Tailor::Api
         }
         WatchForOverride(actor);
         ModOverrides::GetSingleton().Set(actor->GetFormID(), found->id);
-        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle()));
+        OutfitManager::GetSingleton().ForgetReturnToOwnOutfit(actor->GetFormID());
+        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle(), actor->GetFormID()));
         return true;
     }
 
@@ -511,7 +566,8 @@ namespace Tailor::Api
         WatchForOverride(actor);
         // Set for Swimming or Sleep it is that look too: it hides their weapons (SituationHandler::OverrideLook).
         ModOverrides::GetSingleton().Set(actor->GetFormID(), id, *parsed);
-        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle()));
+        OutfitManager::GetSingleton().ForgetReturnToOwnOutfit(actor->GetFormID());
+        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle(), actor->GetFormID()));
         return true;
     }
 
@@ -527,7 +583,8 @@ namespace Tailor::Api
         }
         WatchForOverride(actor);
         ModOverrides::GetSingleton().Set(actor->GetFormID(), id);
-        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle()));
+        OutfitManager::GetSingleton().ForgetReturnToOwnOutfit(actor->GetFormID());
+        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle(), actor->GetFormID()));
         return true;
     }
 
@@ -546,9 +603,16 @@ namespace Tailor::Api
         const auto actorId = actor->GetFormID();
         const auto& assigned = OutfitAssignments::GetSingleton();
         if (!actor->IsPlayerRef() && !actor->IsDead() && !assigned.HasAssignment(actorId) && !assigned.IsRestoreDefaultPending(actorId)) {
-            OutfitManager::GetSingleton().MarkReturnToOwnOutfit(actorId);
+            // Someone a mod's situation rules dress is dressed by them, as an assigned NPC by their assignment. The
+            // override's outfit was Tailor's, so the rules' dressed mark gives their own outfit back where no rule
+            // answers.
+            if (SituationHandler::GetSingleton()->RuleDressed(actorId)) SituationRules::GetSingleton().MarkDressed(actorId);
+            else OutfitManager::GetSingleton().MarkReturnToOwnOutfit(actorId);
         }
-        SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle(), actorId] {
+        const auto generation = sLoadGeneration.load(std::memory_order_relaxed);
+        const auto token = NextActorToken(actorId);
+        SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle(), actorId, generation, token] {
+            if (!TaskCurrent(generation, actorId, token) || ModOverrides::GetSingleton().Contains(actorId)) return;
             const auto ref = handle.get();
             auto* person = ref.get();
             if (!person) return;
@@ -564,9 +628,11 @@ namespace Tailor::Api
                 return;
             }
             if (person->IsDead()) return;
-            // Tailor keeps an outfit for them: their situations or regular outfit dress them.
+            // Tailor keeps an outfit for them, or a mod's situation rules dress them: their situations, regular
+            // outfit or rules dress them.
             auto& assignments = OutfitAssignments::GetSingleton();
-            if (assignments.HasAssignment(actorId)) {
+            const bool ruleDressed = situations->RuleDressed(actorId);
+            if (assignments.HasAssignment(actorId) || ruleDressed) {
                 // From nothing remembered: a swim starting in water must take their land outfit as the one to put
                 // back, not the outfit of the override just cleared, which is what they still wear.
                 if (!editing) {
@@ -574,7 +640,7 @@ namespace Tailor::Api
                     // With only a regular outfit and no wig situations, the poll no longer watches them and water
                     // leaves their clothes alone, so the situation flow would leave the override's outfit on them in
                     // water until their cell reloads: the re-equip queue puts the regular outfit on, in water too.
-                    if (!assignments.HasAnySituation(actorId) && !WigAssignments::GetSingleton().HasAnySituation(actorId)) {
+                    if (!ruleDressed && !assignments.HasAnySituation(actorId) && !WigAssignments::GetSingleton().HasAnySituation(actorId)) {
                         CellHandler::QueueOutfitReEquip(person->GetHandle(), 0);
                     } else {
                         situations->ForceApplyForSituation(person);
@@ -585,8 +651,10 @@ namespace Tailor::Api
             // Anyone else gets their own outfit back (marked above). Wig situations never change the outfit, so an
             // NPC with only those does too, and keeps the wig. The re-equip queue restores it, retrying while OBody
             // settles, now or when they next load.
-            situations->ClearOutfitOverrides(actorId);
-            CellHandler::QueueOutfitReEquip(person->GetHandle(), 0);
+            if (!editing) {
+                situations->ClearOutfitOverrides(actorId);
+                CellHandler::QueueOutfitReEquip(person->GetHandle(), 0);
+            }
         });
         return true;
     }
@@ -596,25 +664,163 @@ namespace Tailor::Api
         if (!HasActor(actor)) return false;
         const auto actorId = actor->GetFormID();
         if (!actor->IsPlayerRef() && !ModOverrides::GetSingleton().Contains(actorId) &&
-            !OutfitAssignments::GetSingleton().HasAssignment(actorId) && !WigAssignments::GetSingleton().HasAnySituation(actorId)) {
+            !OutfitAssignments::GetSingleton().HasAssignment(actorId) && !WigAssignments::GetSingleton().HasAnySituation(actorId) &&
+            !SituationHandler::GetSingleton()->RuleDressed(actorId)) {
             logger::info("Tailor API: Tailor doesn't dress {:08X}", actorId);
             return false;
         }
-        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle()));
+        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle(), actorId));
         return true;
+    }
+
+    bool SetSituationCategory(RE::Actor* actor, std::string_view situation, std::string_view category)
+    {
+        if (!HasActor(actor)) return false;
+        if (actor->IsPlayerRef()) {
+            logger::info("Tailor API: rules are for NPCs; {:08X} is the player", actor->GetFormID());
+            return false;
+        }
+        if (!OutfitManager::GetSingleton().IsValidTarget(actor)) {
+            logger::info("Tailor API: Tailor can't dress {:08X}: dead, or not a person", actor->GetFormID());
+            return false;
+        }
+        const auto parsed = RuleSituation(situation, false);
+        if (!parsed) return false;
+        if (!LibraryLoaded("SetSituationCategory")) return false;
+        const auto target = Category(category);
+        if (!target) return false;
+        if (!AnyFits(target->outfitIds, actor)) {
+            logger::info("Tailor API: no outfit in category '{}' fits {:08X}", category, actor->GetFormID());
+            return false;
+        }
+        WatchForOverride(actor);
+        SituationRules::GetSingleton().SetActor(actor->GetFormID(), *parsed, target->id);
+        OutfitManager::GetSingleton().ForgetReturnToOwnOutfit(actor->GetFormID());
+        SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle(), actor->GetFormID()));
+        return true;
+    }
+
+    bool ClearSituationCategory(RE::Actor* actor, std::string_view situation)
+    {
+        if (!HasActor(actor)) return false;
+        const auto parsed = RuleSituation(situation, true);
+        if (!parsed) return false;
+        auto& rules = SituationRules::GetSingleton();
+        const auto actorId = actor->GetFormID();
+        if (!rules.ClearActor(actorId, *parsed)) return false;
+        // Their last rule went: their usual rules decide, or their own outfit comes back. Otherwise the rules left decide.
+        if (!rules.HasActorRules(actorId)) QueueRuleRelease(actor);
+        else SKSE::GetTaskInterface()->AddTask(Dress(actor->GetHandle(), actorId));
+        return true;
+    }
+
+    std::string GetSituationCategory(RE::Actor* actor, std::string_view situation)
+    {
+        if (!HasActor(actor)) return {};
+        const auto parsed = RuleSituation(situation, false);
+        if (!parsed) return {};
+        const int id = SituationRules::GetSingleton().ActorCategory(actor->GetFormID(), *parsed);
+        return id > 0 ? OutfitLibrary::GetSingleton().GetCategoryDisplayName(id) : std::string{};
+    }
+
+    bool SetFactionSituationCategory(RE::TESFaction* faction, std::string_view situation, std::string_view category)
+    {
+        if (!HasFaction(faction)) return false;
+        const auto parsed = RuleSituation(situation, false);
+        if (!parsed) return false;
+        if (!LibraryLoaded("SetFactionSituationCategory")) return false;
+        const auto target = Category(category);
+        if (!target) return false;
+        SituationRules::GetSingleton().SetFaction(faction->GetFormID(), *parsed, target->id);
+        // The scan dresses the members it matches, 50 ms apart.
+        SituationHandler::GetSingleton()->RequestFactionScan();
+        return true;
+    }
+
+    bool ClearFactionSituationCategory(RE::TESFaction* faction, std::string_view situation)
+    {
+        if (!HasFaction(faction)) return false;
+        const auto parsed = RuleSituation(situation, true);
+        if (!parsed) return false;
+        if (!SituationRules::GetSingleton().ClearFaction(faction->GetFormID(), *parsed)) return false;
+        // The scan releases the NPCs the rule no longer covers.
+        SituationHandler::GetSingleton()->RequestFactionScan();
+        return true;
+    }
+
+    std::string GetFactionSituationCategory(RE::TESFaction* faction, std::string_view situation)
+    {
+        if (!HasFaction(faction)) return {};
+        const auto parsed = RuleSituation(situation, false);
+        if (!parsed) return {};
+        const int id = SituationRules::GetSingleton().FactionCategory(faction->GetFormID(), *parsed);
+        return id > 0 ? OutfitLibrary::GetSingleton().GetCategoryDisplayName(id) : std::string{};
+    }
+
+    std::chrono::milliseconds NextRuleDelay()
+    {
+        // Game thread only, as every caller is.
+        static RuleStagger stagger;
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        return std::chrono::milliseconds(stagger.Next(now));
+    }
+
+    void QueueRuleRelease(RE::Actor* actor)
+    {
+        if (!actor || actor->IsPlayerRef()) return;
+        const auto actorId = actor->GetFormID();
+        auto* situations = SituationHandler::GetSingleton();
+        auto& rules = SituationRules::GetSingleton();
+        const bool managed = ModOverrides::GetSingleton().Contains(actorId) ||
+            OutfitAssignments::GetSingleton().HasAssignment(actorId) || situations->RuleDressed(actorId);
+        const auto release = DecideRuleRelease(managed, rules.IsDressed(actorId),
+            situations->GetAppliedOutfitId(actorId).value_or(0) > 0);
+        // Tailor still dresses them: their usual rules decide again, a step after the dresses queued before them.
+        if (release == RuleRelease::Redress) {
+            Tailor::Delayed::AddTask(NextRuleDelay(), Dress(actor->GetHandle(), actorId));
+            return;
+        }
+        // Tailor never dressed them: they wear their own outfit already. Only what Tailor remembers of them goes.
+        if (release == RuleRelease::Forget) {
+            situations->ClearOutfitOverrides(actorId);
+            return;
+        }
+        // Owed their own outfit back. The dressed mark is that debt: saved with the game, it brings them into the
+        // poll and the cell attach until RestoreOriginalOutfit has put their own outfit on, which alone forgets it.
+        // So a release that can't reach them now (not loaded, a load between) still gives it back when they load.
+        rules.MarkDressed(actorId);
+        const auto generation = sLoadGeneration.load(std::memory_order_relaxed);
+        const auto token = NextActorToken(actorId);
+        Tailor::Delayed::AddTask(NextRuleDelay(), [handle = actor->GetHandle(), actorId, generation, token] {
+            if (!TaskCurrent(generation, actorId, token)) return;
+            auto* handler = SituationHandler::GetSingleton();
+            // An override or a rule given since dresses them through the situation flow.
+            if (ModOverrides::GetSingleton().Contains(actorId) || handler->RuleDressed(actorId)) return;
+            const auto ref = handle.get();
+            auto* person = ref.get();
+            if (!person || person->IsDead() || !person->Is3DLoaded()) return;
+            // Someone open in Tailor's outfit editor is dressed by the editor when it closes.
+            if (OutfitManager::GetSingleton().IsCreateSessionActor(person)) return;
+            // From nothing remembered: the situation flow, which the mark lets in, finds no outfit for them and puts
+            // their own back through RestoreOriginalOutfit, retrying while OBody settles.
+            handler->ClearOutfitOverrides(actorId);
+            handler->ApplyForSituation(person);
+        });
     }
 
     void PollEvents(const std::unordered_set<RE::FormID>& actorIds)
     {
+        ModOverrides::GetSingleton().Prune();
+        SituationRules::GetSingleton().Prune();
         // The people Tailor dresses, and anyone with an override: the NPCs the poll watched, the player, NPCs
         // with an outfit assignment, and override actors. Anyone seen since the load stays watched, so a change
         // is still told when Tailor stops dressing someone or their override ends.
         auto watched = actorIds;
         if (auto* player = RE::PlayerCharacter::GetSingleton(); player && player->Is3DLoaded()) watched.insert(player->GetFormID());
-        for (const auto& [id, row] : OutfitAssignments::GetSingleton().GetAll()) {
-            if (row.HasOutfits()) watched.insert(id);
-        }
+        OutfitAssignments::GetSingleton().CollectOutfitActors(watched);
         for (const auto id : ModOverrides::GetSingleton().Actors()) watched.insert(id);
+        for (const auto id : SituationRules::GetSingleton().RuleActors()) watched.insert(id);
         for (const auto& [id, seen] : sSeen) watched.insert(id);
 
         auto* situations = SituationHandler::GetSingleton();
@@ -649,6 +855,8 @@ namespace Tailor::Api
 
     void ForgetEvents()
     {
+        sLoadGeneration.fetch_add(1, std::memory_order_relaxed);
+        sActorTaskToken.clear();
         sSeen.clear();
     }
 

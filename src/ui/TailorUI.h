@@ -114,4 +114,9 @@ private:
     // A blacklist file Tailor couldn't fully read is never written over; edits still work for the session.
     bool _blacklistSaveAllowed = false;
     bool _wigBlacklistSaveAllowed = false;
+
+    std::vector<int> _cachedCycleOutfitIds;
+    std::uint64_t _cachedCycleStoreRevision = 0;
+    nlohmann::json _cachedCycleItems;
+    std::vector<int> _cachedCycleArmorRatings;
 };

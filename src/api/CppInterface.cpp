@@ -1,6 +1,7 @@
-#include "api/TailorInterface1.h"
+#include "api/TailorInterface2.h"
 
 #include "api/ModApi.h"
+#include "api/ModApiPolicy.h"
 
 #include <string>
 #include <string_view>
@@ -26,9 +27,9 @@ namespace Tailor::Api
             for (const auto& value : values) callback(value.c_str(), context);
         }
 
-        // Version 1 of the C++ interface: each function hands its arguments to the core, as the Papyrus
-        // natives do, and gives strings and lists back through the caller's callback.
-        class Interface final : public TailorAPI::ITailorInterface1
+        // Versions 1 and 2 of the C++ interface in one object: each function hands its arguments to the core, as
+        // the Papyrus natives do, and gives strings and lists back through the caller's callback.
+        class Interface final : public TailorAPI::ITailorInterface2
         {
         public:
             float GetApiVersion() override { return Api::GetApiVersion(); }
@@ -125,12 +126,57 @@ namespace Tailor::Api
             {
                 return Api::HasSituation(actor, Text(situation));
             }
+
+            bool SetSituationCategory(RE::Actor* actor, const char* situation, const char* category) override
+            {
+                return Api::SetSituationCategory(actor, Text(situation), Text(category));
+            }
+            bool ClearSituationCategory(RE::Actor* actor, const char* situation) override
+            {
+                return Api::ClearSituationCategory(actor, Text(situation));
+            }
+            bool GetSituationCategory(RE::Actor* actor, const char* situation, StringCallback callback, void* context) override
+            {
+                // The core logs a missing actor, a child and a name that isn't a situation, and gives "" then.
+                const auto category = Api::GetSituationCategory(actor, Text(situation));
+                if (!actor || actor->IsChild() || !SituationFromName(Text(situation))) return false;
+                if (callback) callback(category.c_str(), context);
+                return true;
+            }
+            bool SetFactionSituationCategory(RE::TESFaction* faction, const char* situation, const char* category) override
+            {
+                return Api::SetFactionSituationCategory(faction, Text(situation), Text(category));
+            }
+            bool ClearFactionSituationCategory(RE::TESFaction* faction, const char* situation) override
+            {
+                return Api::ClearFactionSituationCategory(faction, Text(situation));
+            }
+            bool GetFactionSituationCategory(RE::TESFaction* faction, const char* situation, StringCallback callback, void* context) override
+            {
+                const auto category = Api::GetFactionSituationCategory(faction, Text(situation));
+                if (!faction || !SituationFromName(Text(situation))) return false;
+                if (callback) callback(category.c_str(), context);
+                return true;
+            }
         };
+    }
+
+    namespace
+    {
+        Interface& Instance()
+        {
+            static Interface instance;
+            return instance;
+        }
     }
 
     TailorAPI::ITailorInterface1* Interface1()
     {
-        static Interface instance;
-        return &instance;
+        return &Instance();
+    }
+
+    TailorAPI::ITailorInterface2* Interface2()
+    {
+        return &Instance();
     }
 }

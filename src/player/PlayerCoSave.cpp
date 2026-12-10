@@ -1,5 +1,6 @@
 #include "player/PlayerCoSave.h"
 #include "api/ModOverrides.h"
+#include "api/SituationRules.h"
 #include "events/SituationHandler.h"
 #include "events/SituationHelmets.h"
 #include "outfit/OutfitAssignments.h"
@@ -21,31 +22,46 @@ namespace Tailor::Player
         // Mod API overrides, NPCs included.
         constexpr std::uint32_t kOverridesRecord = 'OVRD';
         constexpr std::uint32_t kOverridesRecordVersion = 1;
+        // Situation category rules a mod set for NPCs and factions.
+        constexpr std::uint32_t kSituationRulesRecord = 'SRUL';
+        constexpr std::uint32_t kSituationRulesRecordVersion = 1;
         // Pieces taken from the player's pack and not yet saved into an outfit: that save's inventory lacks them.
         constexpr std::uint32_t kPackRecord = 'PACK';
         constexpr std::uint32_t kPackRecordVersion = 1;
 
         void Save(SKSE::SerializationInterface* serialization)
         {
-            const PlayerRecord record{OutfitAssignments::GetSingleton().ExportPlayer(), PlayerWardrobe::GetSingleton().State(),
-                WigAssignments::GetSingleton().ExportPlayer(), SituationHandler::GetSingleton()->ExportPlayerWakeUp()};
-            const auto payload = ToJson(record).dump();
-            if (!serialization->WriteRecord(kPlayerRecord, kPlayerRecordVersion, payload.data(), static_cast<std::uint32_t>(payload.size()))) {
-                logger::error("Player co-save: could not write the player record");
-            }
-            const auto helmets = SituationHelmets::GetSingleton().Save();
-            if (!serialization->WriteRecord(kHelmetsRecord, kHelmetsRecordVersion, helmets.data(), static_cast<std::uint32_t>(helmets.size()))) {
-                logger::error("Co-save: could not write the Hide Helmets record");
-            }
-            const auto overrides = ModOverrides::GetSingleton().Save();
-            if (!serialization->WriteRecord(kOverridesRecord, kOverridesRecordVersion, overrides.data(), static_cast<std::uint32_t>(overrides.size()))) {
-                logger::error("Co-save: could not write the mod API overrides record");
-            }
-            // Written only while pieces are held; a missing record is the normal case.
-            if (const auto pack = PlayerPack::GetSingleton().Save(); !pack.empty()) {
-                if (!serialization->WriteRecord(kPackRecord, kPackRecordVersion, pack.data(), static_cast<std::uint32_t>(pack.size()))) {
-                    logger::error("Co-save: could not write the pack record");
+            try {
+                const PlayerRecord record{OutfitAssignments::GetSingleton().ExportPlayer(), PlayerWardrobe::GetSingleton().State(),
+                    WigAssignments::GetSingleton().ExportPlayer(), SituationHandler::GetSingleton()->ExportPlayerWakeUp()};
+                const auto payload = ToJson(record).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                if (!serialization->WriteRecord(kPlayerRecord, kPlayerRecordVersion, payload.data(), static_cast<std::uint32_t>(payload.size()))) {
+                    logger::error("Player co-save: could not write the player record");
                 }
+                const auto helmets = SituationHelmets::GetSingleton().Save();
+                if (!serialization->WriteRecord(kHelmetsRecord, kHelmetsRecordVersion, helmets.data(), static_cast<std::uint32_t>(helmets.size()))) {
+                    logger::error("Co-save: could not write the Hide Helmets record");
+                }
+                const auto overrides = ModOverrides::GetSingleton().Save();
+                if (!serialization->WriteRecord(kOverridesRecord, kOverridesRecordVersion, overrides.data(), static_cast<std::uint32_t>(overrides.size()))) {
+                    logger::error("Co-save: could not write the mod API overrides record");
+                }
+                // Written only while rules exist; a missing record is the normal case.
+                if (const auto rules = SituationRules::GetSingleton().Save(); !rules.empty()) {
+                    if (!serialization->WriteRecord(kSituationRulesRecord, kSituationRulesRecordVersion, rules.data(), static_cast<std::uint32_t>(rules.size()))) {
+                        logger::error("Co-save: could not write the situation rules record");
+                    }
+                }
+                // Written only while pieces are held; a missing record is the normal case.
+                if (const auto pack = PlayerPack::GetSingleton().Save(); !pack.empty()) {
+                    if (!serialization->WriteRecord(kPackRecord, kPackRecordVersion, pack.data(), static_cast<std::uint32_t>(pack.size()))) {
+                        logger::error("Co-save: could not write the pack record");
+                    }
+                }
+            } catch (const std::exception& e) {
+                logger::error("Player co-save: save failed: {}", e.what());
+            } catch (...) {
+                logger::error("Player co-save: save failed with unknown error");
             }
         }
 
@@ -77,6 +93,19 @@ namespace Tailor::Player
                         continue;
                     }
                     ModOverrides::GetSingleton().Load(payload, serialization);
+                    continue;
+                }
+                if (type == kSituationRulesRecord) {
+                    if (version > kSituationRulesRecordVersion) {
+                        logger::warn("Co-save: situation rules record version {} is newer than this build; skipped", version);
+                        continue;
+                    }
+                    std::string payload(length, '\0');
+                    if (serialization->ReadRecordData(payload.data(), length) != length) {
+                        logger::error("Co-save: the situation rules record is truncated");
+                        continue;
+                    }
+                    SituationRules::GetSingleton().Load(payload, serialization);
                     continue;
                 }
                 if (type == kPackRecord) {
@@ -126,6 +155,7 @@ namespace Tailor::Player
             SituationHandler::GetSingleton()->ImportPlayerWakeUp({});
             SituationHelmets::GetSingleton().Clear();
             ModOverrides::GetSingleton().ClearAll();
+            SituationRules::GetSingleton().ClearAll();
             PlayerPack::GetSingleton().Clear();
         }
     }

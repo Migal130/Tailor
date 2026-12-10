@@ -3,6 +3,7 @@
 #include "outfit/ArmorEquipmentStatus.h"
 #include "events/SituationHandler.h"
 #include "events/SituationHelmets.h"
+#include "events/SituationWeapons.h"
 #include "player/PlayerModel.h"
 #include "player/PlayerEquipmentWarning.h"
 #include "player/PlayerIds.h"
@@ -393,8 +394,9 @@ void OutfitManager::ReconcilePlayer()
     const auto* outfit = outfitId > 0 ? OutfitStore::GetSingleton().GetOutfitById(outfitId) : nullptr;
     const int wanted = outfit && OutfitFits(outfit->sex, GetNpcSex(player)) ? outfitId : 0;
     // The save already holds what the player wore; only a changed outfit is redressed, or the same
-    // one when its pieces were edited since, in another save.
-    if (wanted != Tailor::Player::PlayerWardrobe::GetSingleton().WornOutfitId() || PlayerOutfitPiecesChanged(wanted)) RedressPlayer();
+    // one when its pieces were edited since, in another save, or when saved mid-preview.
+    const auto state = Tailor::Player::PlayerWardrobe::GetSingleton().State();
+    if (state.previewActive || wanted != state.wornOutfitId || PlayerOutfitPiecesChanged(wanted)) RedressPlayer();
 }
 
 bool OutfitManager::PlayerOutfitPiecesChanged(int outfitId) const
@@ -439,6 +441,8 @@ void OutfitManager::QueuePlayerEquipmentAudit(RE::Actor* player, const std::vect
                 if (armor && std::ranges::find(helmetsOff, armor) != helmetsOff.end()) continue;
                 const auto status = Tailor::Outfits::InspectArmorEquipment(player, armor);
                 if (status.worn && status.compatibleModel && status.attached && status.graphVisible) continue;
+                if (status.worn && status.compatibleModel && status.attached &&
+                    armor && armor->IsShield() && SituationWeapons::GetSingleton().IsHidingShield(actorId)) continue;
                 notShown.emplace_back(armor ? armor->GetName() : "an unloaded piece");
                 logger::warn("Player equipment: armor={:08X} name='{}' worn={} compatibleModel={} attached={} graphVisible={}",
                     id, armor ? armor->GetName() : "unresolved", status.worn, status.compatibleModel,
