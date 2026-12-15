@@ -624,13 +624,15 @@ std::optional<OutfitSnapshot> SituationHandler::CaptureReturnOutfit(RE::Actor* a
 {
     const auto actorId = actor->GetFormID();
     auto& mgr = OutfitManager::GetSingleton();
-    // A world reload has no live selection cache. Reconstruct the saved land
-    // assignment before capturing, so no stale runtime outfit is retained.
+    // A world reload has no live selection cache. Build the saved land snapshot
+    // directly instead of dressing the actor right before replacing it.
     if (!_appliedOutfitIds.contains(actorId)) {
         const auto landSituation = EvaluateSituation(actor, false);
         const int landId = ResolveOutfitForSituation(actorId, landSituation);
-        const auto* landOutfit = OutfitStore::GetSingleton().GetOutfitById(landId);
-        if (landOutfit ? !mgr.ApplyCustomOutfit(actor, *landOutfit, true) : !mgr.RestoreOriginalOutfit(actor, true)) {
+        if (const auto* landOutfit = OutfitStore::GetSingleton().GetOutfitById(landId)) {
+            return mgr.BuildCustomOutfitSnapshot(actor, *landOutfit);
+        }
+        if (!mgr.RestoreOriginalOutfit(actor, true)) {
             return std::nullopt;
         }
         _appliedOutfitIds[actorId] = landId;

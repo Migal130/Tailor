@@ -10,11 +10,14 @@
 #include "outfit/ArmorEquipmentStatus.h"
 #include "ui/TailorUI.h"
 #include "events/CellHandler.h"
+#include "events/DressAuditPolicy.h"
 #include "events/SituationHandler.h"
 #include "events/SituationHelmets.h"
 #include "events/SituationWeapons.h"
 #include "Settings.h"
+#include "DelayedTask.h"
 #include "compat/OBodyCompat.h"
+#include "compat/SKEECompat.h"
 #include "wig/WigManager.h"
 #include "preview/TailorPreviewSession.h"
 #include "player/PlayerIds.h"
@@ -63,12 +66,15 @@ void OutfitManager::NotifyOutfitChanged(RE::Actor* actor)
     // ask it to regenerate the actor's preset or send the generic refresh that
     // made older OBody builds re-enter distribution during Tailor swaps.
     if (Settings::GetSingleton().GetRefreshMorphs()) {
+        // Re-apply stored SKEE morphs once the queued equips have settled.
+        SKEECompat::GetSingleton().QueueApplyBodyMorphs(
+            actor->GetHandle(), std::chrono::milliseconds(250));
+
         if (OBodyCompat::GetSingleton().TryRefreshMorphs(actor)) {
             return;
         }
 
-        // Non-OBody fallback for body morph mods (AutoBody, CBPC, etc.).
-        // SKEE hooks this event to trigger its morph pipeline.
+        // Non-OBody fallback for mods listening to OnNiNodeUpdate.
         const SKSE::NiNodeUpdateEvent event{ actor };
         auto* source = SKSE::GetNiNodeUpdateEventSource();
         if (source) {
@@ -385,45 +391,52 @@ void OutfitManager::QueueEquipmentAudit(RE::Actor* actor, RE::BGSOutfit* outfit)
     std::vector<RE::FormID> expected;
     for (auto* item : outfit->outfitItems) if (item && item->IsArmor()) expected.push_back(item->GetFormID());
     const bool automatic = _automaticDress;
-    std::thread([this, handle = actor->GetHandle(), actorId, outfitId, token, automatic, expected = std::move(expected)]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-        SKSE::GetTaskInterface()->AddTask([this, handle, actorId, outfitId, token, automatic, expected]() {
-            std::lock_guard auditLock(_mutex);
-            const auto it = _equipmentAudits.find(actorId);
-            if (it == _equipmentAudits.end() || it->second != token) return;
-            _equipmentAudits.erase(it);
-            const auto ref = handle.get();
-            auto* target = ref.get();
-            if (!target || !target->Is3DLoaded() || target->IsDead()) return;
-            auto* npc = target->GetActorBase();
-            if (!npc || !npc->defaultOutfit || npc->defaultOutfit->GetFormID() != outfitId) return;
-            if (WigManager::GetSingleton().IsWigScreen(target)) return; // intentionally displaced equipment
-            // Helmets Hide Helmets has off are off on purpose.
-            const auto helmetsOff = SituationHelmets::GetSingleton().TakenPieces(target);
-            std::size_t incomplete = 0;
-            for (const auto id : expected) {
-                auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(id);
-                if (armor && std::ranges::find(helmetsOff, armor) != helmetsOff.end()) continue;
-                const auto status = Tailor::Outfits::InspectArmorEquipment(target, armor);
-                if (status.worn && status.compatibleModel && status.attached && status.graphVisible) continue;
-                if (status.worn && status.compatibleModel && status.attached &&
-                    armor && armor->IsShield() && SituationWeapons::GetSingleton().IsHidingShield(actorId)) continue;
-                ++incomplete;
-                logger::warn("Outfit equipment: actor={:08X} outfit={:08X} armor={:08X} name='{}' worn={} compatibleModel={} attached={} graphVisible={}",
-                    actorId, outfitId, id, armor ? armor->GetName() : "unresolved", status.worn,
-                    status.compatibleModel, status.attached, status.graphVisible);
+    Tailor::Delayed::AddTask(std::chrono::milliseconds(1000),
+        [this, handle = actor->GetHandle(), actorId, outfitId, token, automatic, expected = std::move(expected)]() {
+            RE::NiPointer<RE::Actor> settledTarget;
+            {
+                std::lock_guard auditLock(_mutex);
+                const auto it = _equipmentAudits.find(actorId);
+                if (it == _equipmentAudits.end() || it->second != token) return;
+                _equipmentAudits.erase(it);
+                const auto ref = handle.get();
+                auto* target = ref.get();
+                if (!target || !target->Is3DLoaded() || target->IsDead()) return;
+                auto* npc = target->GetActorBase();
+                if (!npc || !npc->defaultOutfit || npc->defaultOutfit->GetFormID() != outfitId) return;
+                if (WigManager::GetSingleton().IsWigScreen(target)) return; // intentionally displaced equipment
+                // Helmets Hide Helmets has off are off on purpose.
+                const auto helmetsOff = SituationHelmets::GetSingleton().TakenPieces(target);
+                std::size_t incomplete = 0;
+                for (const auto id : expected) {
+                    auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(id);
+                    if (armor && std::ranges::find(helmetsOff, armor) != helmetsOff.end()) continue;
+                    const auto status = Tailor::Outfits::InspectArmorEquipment(target, armor);
+                    if (status.worn && status.compatibleModel && status.attached && status.graphVisible) continue;
+                    if (status.worn && status.compatibleModel && status.attached &&
+                        armor && armor->IsShield() && SituationWeapons::GetSingleton().IsHidingShield(actorId)) continue;
+                    ++incomplete;
+                    logger::warn("Outfit equipment: actor={:08X} outfit={:08X} armor={:08X} name='{}' worn={} compatibleModel={} attached={} graphVisible={}",
+                        actorId, outfitId, id, armor ? armor->GetName() : "unresolved", status.worn,
+                        status.compatibleModel, status.attached, status.graphVisible);
+                }
+                logger::info("Outfit equipment audit: {:08X}, {} requested armor records, {} incomplete after settling", actorId, expected.size(), incomplete);
+                // The situation flow judges an automatic dress by this: unworn pieces mean it is forgotten and made
+                // again, a few times at most, and the warning waits for the dress that stays.
+                const bool retrying = SituationHandler::GetSingleton()->OnDressAudited(handle, actorId, incomplete == 0, automatic);
+                if (!retrying) {
+                    settledTarget = ref;
+                }
+                if (incomplete && !retrying) {
+                    Tailor::Outfits::LogPreviewEquipment(target, "incomplete-outfit-after-settle", token);
+                    TailorUI::GetSingleton().ShowEquipmentWarning(target,
+                        "Some outfit pieces could not be equipped or displayed. Check for conflicting items.");
+                }
             }
-            logger::info("Outfit equipment audit: {:08X}, {} requested armor records, {} incomplete after settling", actorId, expected.size(), incomplete);
-            // The situation flow judges an automatic dress by this: unworn pieces mean it is forgotten and made
-            // again, a few times at most, and the warning waits for the dress that stays.
-            const bool retrying = SituationHandler::GetSingleton()->OnDressAudited(handle, actorId, incomplete == 0, automatic);
-            if (incomplete && !retrying) {
-                Tailor::Outfits::LogPreviewEquipment(target, "incomplete-outfit-after-settle", token);
-                TailorUI::GetSingleton().ShowEquipmentWarning(target,
-                    "Some outfit pieces could not be equipped or displayed. Check for conflicting items.");
+            if (settledTarget) {
+                SKEECompat::GetSingleton().ApplyBodyMorphs(settledTarget.get());
             }
         });
-    }).detach();
 }
 
 bool OutfitManager::SetActorSleepOutfit(RE::Actor* actor, RE::BGSOutfit* outfit) const
@@ -1072,6 +1085,31 @@ std::optional<OutfitSnapshot> OutfitManager::CaptureOutfitSnapshot(RE::Actor* ac
             snapshot.items.assign(snapshot.defaultOutfit->outfitItems.begin(), snapshot.defaultOutfit->outfitItems.end());
             if (const auto crafted = _craftedByOutfit.find(snapshot.defaultOutfit->GetFormID()); crafted != _craftedByOutfit.end()) {
                 snapshot.crafted = crafted->second;
+            }
+        }
+    }
+    return snapshot;
+}
+
+std::optional<OutfitSnapshot> OutfitManager::BuildCustomOutfitSnapshot(
+    RE::Actor* actor, const CustomOutfit& outfit)
+{
+    if (!actor || actor->IsPlayerRef() || !actor->GetActorBase()) return std::nullopt;
+    if (!OBodyCompat::GetSingleton().PrepareActorForAutomaticOutfitChange(actor)) {
+        return std::nullopt;
+    }
+
+    CapturePersistedOutfitStateIfNeeded(actor);
+
+    OutfitSnapshot snapshot{};
+    snapshot.defaultWasActorPair = true;
+    snapshot.sleepWasActorPair = true;
+    snapshot.outfitId = outfit.id;
+    for (const auto& item : outfit.items) {
+        if (auto* form = item.Resolve()) {
+            snapshot.items.push_back(form);
+            if (item.crafted && !item.crafted->Empty()) {
+                snapshot.crafted[form->GetFormID()] = *item.crafted;
             }
         }
     }
@@ -1814,9 +1852,10 @@ void OutfitManager::ReApplyAllAssignments()
     // Use the same generation-checked retry path as cell attach. This prevents
     // duplicate detached workers from crossing a save-load boundary.
     constexpr int32_t kStaggerMs = 50;
+    const auto settleMs = static_cast<int32_t>(Tailor::Situations::kArrivalSettle.count());
     for (std::size_t i = 0; i < batch.size(); ++i) {
         CellHandler::QueueOutfitReEquip(
-            batch[i], static_cast<int32_t>(i) * kStaggerMs);
+            batch[i], settleMs + static_cast<int32_t>(i) * kStaggerMs, true);
     }
 
     logger::info(

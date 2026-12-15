@@ -1,5 +1,7 @@
 #include "outfit/OutfitManager.h"
+#include "DelayedTask.h"
 #include "api/ModOverrides.h"
+#include "compat/SKEECompat.h"
 #include "outfit/ArmorEquipmentStatus.h"
 #include "events/SituationHandler.h"
 #include "events/SituationHelmets.h"
@@ -13,7 +15,6 @@
 #include "wig/WigManager.h"
 
 #include <chrono>
-#include <thread>
 
 // OutfitManager's player half. PlayerWardrobe dresses the player through the
 // inventory; the NPC code in OutfitManager.cpp only branches here.
@@ -423,42 +424,47 @@ void OutfitManager::QueuePlayerEquipmentAudit(RE::Actor* player, const std::vect
     _equipmentAudits[actorId] = token;
     // What this dressing took off: a piece that is on again when the check runs would not come off.
     auto takenOff = Tailor::Player::PlayerWardrobe::GetSingleton().TakenOff();
-    std::thread([this, actorId, token, expected = std::move(expected), takenOff = std::move(takenOff)]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-        SKSE::GetTaskInterface()->AddTask([this, actorId, token, expected, takenOff]() {
-            std::lock_guard auditLock(_mutex);
-            const auto it = _equipmentAudits.find(actorId);
-            if (it == _equipmentAudits.end() || it->second != token) return;
-            _equipmentAudits.erase(it);
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player || !player->Is3DLoaded() || player->IsDead()) return;
-            if (WigManager::GetSingleton().IsWigScreen(player)) return;  // intentionally displaced equipment
-            // Helmets Hide Helmets has off are off on purpose.
-            const auto helmetsOff = SituationHelmets::GetSingleton().TakenPieces(player);
-            std::vector<std::string> notShown, stayedOn;
-            for (const auto id : expected) {
-                auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(id);
-                if (armor && std::ranges::find(helmetsOff, armor) != helmetsOff.end()) continue;
-                const auto status = Tailor::Outfits::InspectArmorEquipment(player, armor);
-                if (status.worn && status.compatibleModel && status.attached && status.graphVisible) continue;
-                if (status.worn && status.compatibleModel && status.attached &&
-                    armor && armor->IsShield() && SituationWeapons::GetSingleton().IsHidingShield(actorId)) continue;
-                notShown.emplace_back(armor ? armor->GetName() : "an unloaded piece");
-                logger::warn("Player equipment: armor={:08X} name='{}' worn={} compatibleModel={} attached={} graphVisible={}",
-                    id, armor ? armor->GetName() : "unresolved", status.worn, status.compatibleModel,
-                    status.attached, status.graphVisible);
+    Tailor::Delayed::AddTask(std::chrono::milliseconds(1000),
+        [this, actorId, token, expected = std::move(expected), takenOff = std::move(takenOff)]() {
+            RE::Actor* settledPlayer = nullptr;
+            {
+                std::lock_guard auditLock(_mutex);
+                const auto it = _equipmentAudits.find(actorId);
+                if (it == _equipmentAudits.end() || it->second != token) return;
+                _equipmentAudits.erase(it);
+                auto* player = RE::PlayerCharacter::GetSingleton();
+                if (!player || !player->Is3DLoaded() || player->IsDead()) return;
+                if (WigManager::GetSingleton().IsWigScreen(player)) return;  // intentionally displaced equipment
+                // Helmets Hide Helmets has off are off on purpose.
+                const auto helmetsOff = SituationHelmets::GetSingleton().TakenPieces(player);
+                std::vector<std::string> notShown, stayedOn;
+                for (const auto id : expected) {
+                    auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(id);
+                    if (armor && std::ranges::find(helmetsOff, armor) != helmetsOff.end()) continue;
+                    const auto status = Tailor::Outfits::InspectArmorEquipment(player, armor);
+                    if (status.worn && status.compatibleModel && status.attached && status.graphVisible) continue;
+                    if (status.worn && status.compatibleModel && status.attached &&
+                        armor && armor->IsShield() && SituationWeapons::GetSingleton().IsHidingShield(actorId)) continue;
+                    notShown.emplace_back(armor ? armor->GetName() : "an unloaded piece");
+                    logger::warn("Player equipment: armor={:08X} name='{}' worn={} compatibleModel={} attached={} graphVisible={}",
+                        id, armor ? armor->GetName() : "unresolved", status.worn, status.compatibleModel,
+                        status.attached, status.graphVisible);
+                }
+                for (const auto form : Tailor::Player::PlayerWardrobe::GetSingleton().WornForms(player, takenOff)) {
+                    auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(form);
+                    stayedOn.emplace_back(armor ? armor->GetName() : "an unloaded piece");
+                    logger::warn("Player equipment: armor={:08X} name='{}' is on again after the dressing took it off",
+                        form, armor ? armor->GetName() : "unresolved");
+                }
+                logger::info("Player equipment audit: {} requested pieces, {} incomplete, {} back on after settling",
+                    expected.size(), notShown.size(), stayedOn.size());
+                if (const auto warning = Tailor::Player::EquipmentWarning(notShown, stayedOn); !warning.empty()) {
+                    TailorUI::GetSingleton().ShowEquipmentWarning(player, warning);
+                }
+                settledPlayer = player;
             }
-            for (const auto form : Tailor::Player::PlayerWardrobe::GetSingleton().WornForms(player, takenOff)) {
-                auto* armor = RE::TESForm::LookupByID<RE::TESObjectARMO>(form);
-                stayedOn.emplace_back(armor ? armor->GetName() : "an unloaded piece");
-                logger::warn("Player equipment: armor={:08X} name='{}' is on again after the dressing took it off",
-                    form, armor ? armor->GetName() : "unresolved");
-            }
-            logger::info("Player equipment audit: {} requested pieces, {} incomplete, {} back on after settling",
-                expected.size(), notShown.size(), stayedOn.size());
-            if (const auto warning = Tailor::Player::EquipmentWarning(notShown, stayedOn); !warning.empty()) {
-                TailorUI::GetSingleton().ShowEquipmentWarning(player, warning);
+            if (settledPlayer) {
+                SKEECompat::GetSingleton().ApplyBodyMorphs(settledPlayer);
             }
         });
-    }).detach();
 }

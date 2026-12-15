@@ -25,6 +25,7 @@ public:
     void OnOBodyReady();
     void OnOBodyNoLongerReady();
     void OnPreLoadGame();
+    void OnPostLoadGame();
     void OnNewGame();
     void OnActorPresetEvent(
         RE::Actor* actor,
@@ -41,9 +42,12 @@ public:
     // This method never asks OBody to generate or randomly assign a preset.
     bool PrepareActorForAutomaticOutfitChange(RE::Actor* actor);
 
-    // Returns true when OBody is installed and Tailor should not send any morph
-    // refresh. OBody observes the armor equip events and owns its morph state.
+    // Returns true when OBody is installed and Tailor should suppress the
+    // generic NiNodeUpdateEvent fallback.
     bool TryRefreshMorphs(RE::Actor* actor);
+
+    // True once OBody has finished initializing this actor (or is not installed).
+    bool IsSafeToApplyMorphs(RE::Actor* actor);
 
 private:
     OBodyCompat() = default;
@@ -57,6 +61,7 @@ private:
 
     std::mutex _stateMutex;
     std::chrono::steady_clock::time_point _readyAt{};
+    std::chrono::steady_clock::time_point _legacySessionStart{};
     std::unordered_map<RE::FormID, std::string> _capturedPresets;
     std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> _legacyWaitStarted;
     std::unordered_set<RE::FormID> _preparedActors;

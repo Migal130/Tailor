@@ -2,6 +2,7 @@
 #include "DelayedTask.h"
 #include "api/ModOverrides.h"
 #include "api/SituationRules.h"
+#include "events/DressAuditPolicy.h"
 #include "events/SituationHandler.h"
 #include "outfit/Children.h"
 #include "outfit/OutfitAssignments.h"
@@ -13,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 
 namespace
@@ -34,10 +36,19 @@ namespace
 
     std::atomic<int32_t> sStaggerIndex{0};
     std::atomic<int64_t> sLastStaggerTimeMs{0};
+    std::atomic<bool> sLoadingMenuOpen{false};
+    std::atomic<int64_t> sLastLoadingCloseMs{0};
+    std::atomic<int32_t> sPostLoadStaggerIndex{0};
     std::atomic<std::uint64_t> sOutfitTaskGeneration{1};
     std::mutex sPendingOutfitMutex;
     std::unordered_set<std::uint32_t> sPendingOutfitHandles;
     std::unordered_set<std::uint32_t> sPendingWigHandles;
+
+    int64_t NowSteadyMs()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
 
     void FinishOutfitTask(RE::ActorHandle actorHandle)
     {
@@ -51,12 +62,38 @@ namespace
         sPendingWigHandles.erase(actorHandle.native_handle());
     }
 
-    // Extra frame delay for NFF-managed followers.  NFF's outfit switching
+    bool HasPendingOutfitTask(RE::ActorHandle actorHandle)
+    {
+        std::lock_guard lock(sPendingOutfitMutex);
+        return sPendingOutfitHandles.contains(actorHandle.native_handle());
+    }
+
+    std::optional<int32_t> PostLoadSettleDelayMs(int32_t extraOffsetMs = 0)
+    {
+        auto* ui = RE::UI::GetSingleton();
+        const bool loadingOpen = ui ? ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) : sLoadingMenuOpen.load();
+        if (loadingOpen) {
+            return kOutfitRetryDelayMs;
+        }
+
+        const auto closeMs = sLastLoadingCloseMs.load();
+        const auto settleMs = static_cast<int64_t>(Tailor::Situations::kArrivalSettle.count());
+        if (closeMs > 0) {
+            const auto elapsedSinceLoadMs = NowSteadyMs() - closeMs;
+            if (elapsedSinceLoadMs >= 0 && elapsedSinceLoadMs < settleMs - 16) {
+                const auto remainingMs = static_cast<int32_t>(settleMs - elapsedSinceLoadMs);
+                const auto staggerMs = sPostLoadStaggerIndex.fetch_add(1) * kStaggerMs;
+                return remainingMs + staggerMs + extraOffsetMs;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // Extra delay for NFF-managed followers. NFF's outfit switching
     // uses utility.Wait(0.3-0.5s) between SetOutfit calls.
     constexpr int32_t kNFFExtraDelayMs = 500;
 
-    // Base frame offset for wig re-equip — ensures outfit re-equip
-    // completes first (outfit changes can strip hair-slot items).
+    // Delay offset for wig re-equip so outfit changes settle first.
     constexpr int32_t kWigInitialDelayMs = 80;
 
     // --- Outfit Re-Equip ---
@@ -65,7 +102,8 @@ namespace
         RE::ActorHandle actorHandle,
         int32_t attempt,
         int32_t delayMs,
-        std::uint64_t generation);
+        std::uint64_t generation,
+        bool waitForPostLoadSettle);
 
     bool DoOutfitReEquip(RE::Actor* actor, int32_t attempt)
     {
@@ -162,9 +200,10 @@ namespace
         RE::ActorHandle actorHandle,
         int32_t attempt,
         int32_t delayMs,
-        std::uint64_t generation)
+        std::uint64_t generation,
+        bool waitForPostLoadSettle)
     {
-        auto schedule = [actorHandle, attempt, generation]() {
+        auto schedule = [actorHandle, attempt, generation, waitForPostLoadSettle]() {
             if (generation != sOutfitTaskGeneration.load()) return;
 
             auto actorPtr = actorHandle.get();
@@ -174,10 +213,17 @@ namespace
             }
             auto* actor = actorPtr.get();
 
+            if (waitForPostLoadSettle) {
+                if (const auto deferMs = PostLoadSettleDelayMs()) {
+                    DeferOutfitReEquip(actorHandle, attempt, *deferMs, generation, true);
+                    return;
+                }
+            }
+
             if (!actor->Is3DLoaded()) {
                 if (attempt < kOutfitMaxRetries) {
                     DeferOutfitReEquip(
-                        actorHandle, attempt + 1, kOutfitRetryDelayMs, generation);
+                        actorHandle, attempt + 1, kOutfitRetryDelayMs, generation, waitForPostLoadSettle);
                 } else {
                     logger::warn("CellHandler: gave up outfit re-equip on {} after {} attempts ({}ms delay)",
                         actor->GetDisplayFullName(), kOutfitMaxRetries, kOutfitRetryDelayMs);
@@ -189,7 +235,7 @@ namespace
             if (!DoOutfitReEquip(actor, attempt)) {
                 if (attempt < kOutfitMaxRetries) {
                     DeferOutfitReEquip(
-                        actorHandle, attempt + 1, kOutfitRetryDelayMs, generation);
+                        actorHandle, attempt + 1, kOutfitRetryDelayMs, generation, waitForPostLoadSettle);
                 } else {
                     logger::warn(
                         "CellHandler: OBody never reached a safe state for automatic outfit re-equip on {}",
@@ -217,7 +263,8 @@ namespace
         int32_t attempt,
         bool nffDelayed,
         std::uint64_t generation,
-        int32_t delayMs);
+        int32_t delayMs,
+        bool waitForPostLoadSettle);
 
     void DoWigReEquip(RE::Actor* actor, int32_t attempt)
     {
@@ -226,32 +273,28 @@ namespace
         if (Tailor::Children::Skip(actor)) return;
         auto actorId = actor->GetFormID();
 
-        // Situational wig branch
         if (WigAssignments::GetSingleton().HasAnySituation(actorId)) {
             SituationHandler::GetSingleton()->ApplyForSituation(actor);
-            logger::info("CellHandler: situational wig re-equip on {} (frame {})",
+            logger::info("CellHandler: situational wig re-equip on {} (attempt {})",
                 actor->GetDisplayFullName(), attempt);
-            return;
-        }
+        } else {
+            auto state = WigAssignments::GetSingleton().GetState(actorId);
+            if (!state) return;
 
-        auto state = WigAssignments::GetSingleton().GetState(actorId);
-        if (!state) return;
-
-        if (state->currentWig.formId != 0 && !state->currentWig.plugin.empty()) {
-            if (WigManager::GetSingleton().EquipWig(actor, state->currentWig)) {
-                logger::info("CellHandler: reconciled wig '{}' with outfit on {} (frame {})",
-                    state->currentWig.name, actor->GetDisplayFullName(), attempt);
+            if (state->currentWig.formId != 0 && !state->currentWig.plugin.empty()) {
+                if (WigManager::GetSingleton().EquipWig(actor, state->currentWig)) {
+                    logger::info("CellHandler: reconciled wig '{}' with outfit on {} (attempt {})",
+                        state->currentWig.name, actor->GetDisplayFullName(), attempt);
+                }
             }
         }
 
-        if (state->HasHairColor()) {
+        if (auto state = WigAssignments::GetSingleton().GetState(actorId); state && state->HasHairColor()) {
             auto handle = actor->GetHandle();
             auto r = static_cast<uint8_t>(state->hairColorR);
             auto g = static_cast<uint8_t>(state->hairColorG);
             auto b = static_cast<uint8_t>(state->hairColorB);
-            WigManager::GetSingleton().DeferHairColor(handle, r, g, b, 1);
-            WigManager::GetSingleton().DeferHairColor(handle, r, g, b, 5);
-            WigManager::GetSingleton().DeferHairColor(handle, r, g, b, 12);
+            WigManager::GetSingleton().ScheduleHairColorDefers(handle, r, g, b, {1, 5, 12});
         }
 
         WigManager::GetSingleton().ScheduleActorHairRetint(actor->GetHandle(), {1, 5, 12});
@@ -262,9 +305,10 @@ namespace
         int32_t attempt,
         bool nffDelayed,
         std::uint64_t generation,
-        int32_t delayMs)
+        int32_t delayMs,
+        bool waitForPostLoadSettle)
     {
-        auto schedule = [actorHandle, attempt, nffDelayed, generation]() {
+        auto schedule = [actorHandle, attempt, nffDelayed, generation, waitForPostLoadSettle]() {
             if (generation != sOutfitTaskGeneration.load()) return;
 
             auto actorPtr = actorHandle.get();
@@ -274,6 +318,24 @@ namespace
             }
             auto* actor = actorPtr.get();
 
+            if (waitForPostLoadSettle) {
+                if (const auto deferMs = PostLoadSettleDelayMs(kWigInitialDelayMs)) {
+                    DeferWigReEquip(actorHandle, attempt, nffDelayed, generation, *deferMs, true);
+                    return;
+                }
+            }
+
+            if (HasPendingOutfitTask(actorHandle)) {
+                DeferWigReEquip(
+                    actorHandle,
+                    attempt,
+                    nffDelayed,
+                    generation,
+                    kWigInitialDelayMs,
+                    waitForPostLoadSettle);
+                return;
+            }
+
             if (!actor->Is3DLoaded()) {
                 if (attempt < kWigMaxRetries) {
                     DeferWigReEquip(
@@ -281,7 +343,8 @@ namespace
                         attempt + 1,
                         nffDelayed,
                         generation,
-                        kWigRetryDelayMs);
+                        kWigRetryDelayMs,
+                        waitForPostLoadSettle);
                 } else {
                     logger::warn("CellHandler: gave up wig re-equip on {} after {} retries",
                         actor->GetDisplayFullName(), attempt);
@@ -298,7 +361,8 @@ namespace
                     attempt,
                     true,
                     generation,
-                    kNFFExtraDelayMs);
+                    kNFFExtraDelayMs,
+                    waitForPostLoadSettle);
                 return;
             }
 
@@ -317,19 +381,21 @@ namespace
     }
 }
 
-void CellHandler::QueueWigReEquip(RE::ActorHandle actorHandle)
+void CellHandler::QueueWigReEquip(RE::ActorHandle actorHandle, int32_t delayMs, bool waitForPostLoadSettle)
 {
     const auto actor = actorHandle.get();
     if (!actor || actor->IsPlayerRef()) return;
     const auto handle = actorHandle.native_handle();
     if (handle == 0) return;
+    std::uint64_t generation = 0;
     {
         std::lock_guard lock(sPendingOutfitMutex);
         if (!sPendingWigHandles.insert(handle).second) {
             return;
         }
+        generation = sOutfitTaskGeneration.load();
     }
-    DeferWigReEquip(actorHandle, 0, false, sOutfitTaskGeneration.load(), kWigInitialDelayMs);
+    DeferWigReEquip(actorHandle, 0, false, generation, delayMs, waitForPostLoadSettle);
 }
 
 CellHandler* CellHandler::GetSingleton()
@@ -346,37 +412,48 @@ void CellHandler::Register()
         events->AddEventSink<RE::TESCellFullyLoadedEvent>(GetSingleton());
         logger::info("CellHandler registered for cell attach/detach/loaded events");
     }
+
+    auto* ui = RE::UI::GetSingleton();
+    if (ui) {
+        ui->AddEventSink<RE::MenuOpenCloseEvent>(GetSingleton());
+        sLoadingMenuOpen.store(ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME));
+        logger::info("CellHandler registered for Loading Menu settle tracking");
+    }
 }
 
-void CellHandler::QueueOutfitReEquip(RE::ActorHandle actorHandle, int32_t delayMs)
+void CellHandler::QueueOutfitReEquip(RE::ActorHandle actorHandle, int32_t delayMs, bool waitForPostLoadSettle)
 {
     const auto handle = actorHandle.native_handle();
     if (handle == 0) return;
 
+    std::uint64_t generation = 0;
     {
         std::lock_guard lock(sPendingOutfitMutex);
         if (!sPendingOutfitHandles.insert(handle).second) {
             return;
         }
+        generation = sOutfitTaskGeneration.load();
     }
 
     DeferOutfitReEquip(
         actorHandle,
         0,
         delayMs,
-        sOutfitTaskGeneration.load());
+        generation,
+        waitForPostLoadSettle);
 }
 
 void CellHandler::InvalidatePendingOutfitTasks()
 {
-    sOutfitTaskGeneration.fetch_add(1);
     {
         std::lock_guard lock(sPendingOutfitMutex);
+        sOutfitTaskGeneration.fetch_add(1);
         sPendingOutfitHandles.clear();
         sPendingWigHandles.clear();
     }
     sStaggerIndex.store(0);
     sLastStaggerTimeMs.store(0);
+    sPostLoadStaggerIndex.store(0);
     logger::info("CellHandler: invalidated pending outfit tasks for game load");
 }
 
@@ -405,27 +482,32 @@ RE::BSEventNotifyControl CellHandler::ProcessEvent(
     // Cell attach — re-equip outfit if assigned (staggered to avoid SKEE morph memory burst)
     auto& outfitAssignments = OutfitAssignments::GetSingleton();
     auto actorId = actor->GetFormID();
+    const auto settleMs = static_cast<int32_t>(Tailor::Situations::kArrivalSettle.count());
+    bool outfitQueued = false;
+    int32_t outfitDelayMs = 0;
     if (outfitAssignments.HasAssignment(actorId) || outfitAssignments.HasAnySituation(actorId) ||
         outfitAssignments.IsRestoreDefaultPending(actorId) || ModOverrides::GetSingleton().Contains(actorId) ||
         SituationRules::GetSingleton().HasActorRules(actorId) || SituationRules::GetSingleton().IsDressed(actorId) ||
         OutfitManager::GetSingleton().IsReturningToOwnOutfit(actorId)) {
         // Auto-reset stagger counter after a gap (new cell transition burst)
-        auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto nowMs = NowSteadyMs();
         if (nowMs - sLastStaggerTimeMs.load() > kStaggerResetMs) {
             sStaggerIndex.store(0);
         }
         sLastStaggerTimeMs.store(nowMs);
 
-        int32_t delayMs = sStaggerIndex.fetch_add(1) * kStaggerMs;
-        QueueOutfitReEquip(actor->GetHandle(), delayMs);
+        // Let the engine's initial equip pass settle before dressing newly attached NPCs.
+        outfitDelayMs = settleMs + sStaggerIndex.fetch_add(1) * kStaggerMs;
+        QueueOutfitReEquip(actor->GetHandle(), outfitDelayMs, true);
+        outfitQueued = true;
     }
 
-    // Cell attach — re-equip wig if assigned or situational (starts with frame offset so outfit goes first)
+    // Cell attach — re-equip wig after post-load settle and any pending outfit task.
     if (WigManager::GetSingleton().HasPendingHeadwear(actor) ||
         WigAssignments::GetSingleton().HasAssignment(actorId) ||
         WigAssignments::GetSingleton().HasAnySituation(actorId)) {
-        QueueWigReEquip(actor->GetHandle());
+        const int32_t wigDelayMs = outfitQueued ? (outfitDelayMs + kWigInitialDelayMs) : (settleMs + kWigInitialDelayMs);
+        QueueWigReEquip(actor->GetHandle(), wigDelayMs, true);
     }
 
     return RE::BSEventNotifyControl::kContinue;
@@ -443,6 +525,25 @@ RE::BSEventNotifyControl CellHandler::ProcessEvent(
     // Catches followers who travel with the player (persistent refs).
     WigManager::GetSingleton().ReApplyAllHairColors();
     WigManager::GetSingleton().SchedulePlayerHairRetint();
+
+    return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl CellHandler::ProcessEvent(
+    const RE::MenuOpenCloseEvent*                 event,
+    RE::BSTEventSource<RE::MenuOpenCloseEvent>*)
+{
+    if (!event || event->menuName != RE::LoadingMenu::MENU_NAME) {
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+    if (event->opening) {
+        sLoadingMenuOpen.store(true);
+    } else {
+        sPostLoadStaggerIndex.store(0);
+        sLastLoadingCloseMs.store(NowSteadyMs());
+        sLoadingMenuOpen.store(false);
+    }
 
     return RE::BSEventNotifyControl::kContinue;
 }
