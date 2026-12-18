@@ -40,8 +40,8 @@ void SKEECompat::RequestAPI()
 
     auto* bm = static_cast<SKEE::IBodyMorphInterface*>(raw);
     const auto version = bm->GetVersion();
-    if (version < 1) {
-        logger::warn("SKEECompat: unexpected BodyMorph interface version {}", version);
+    if (version < 4) {
+        logger::warn("SKEECompat: BodyMorph interface v{} is too old (need v4+ for HasMorphs)", version);
         return;
     }
 
