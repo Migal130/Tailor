@@ -104,6 +104,7 @@ public:
     // Restore the saved baseline without clearing assignments or NPC preferences.
     bool RestoreOriginalOutfit(RE::Actor* actor, bool automatic = false);
     std::optional<OutfitSnapshot> CaptureOutfitSnapshot(RE::Actor* actor) const;
+    std::optional<OutfitSnapshot> BuildCustomOutfitSnapshot(RE::Actor* actor, const CustomOutfit& outfit);
     bool RestoreOutfitSnapshot(RE::Actor* actor, const OutfitSnapshot& snapshot);
 
     void CaptureDefaultOutfitsAtDataLoad();

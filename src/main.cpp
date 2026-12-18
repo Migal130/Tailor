@@ -6,6 +6,7 @@
 #include "api/ModApi.h"
 #include "api/PapyrusApi.h"
 #include "compat/OBodyCompat.h"
+#include "compat/SKEECompat.h"
 #include "compat/SmoothCamCompat.h"
 #include "outfit/OutfitAssignments.h"
 #include "outfit/OutfitManager.h"
@@ -74,6 +75,7 @@ static void OnPostLoadGame()
     const auto generation = sGameLoadGeneration.load();
     SKSE::GetTaskInterface()->AddTask([generation]() {
         if (generation != sGameLoadGeneration.load()) return;
+        OBodyCompat::GetSingleton().OnPostLoadGame();
         WigManager::GetSingleton().SetRecoveryEnabled(true);
         PowerHandler::GrantTailorPower();
         OutfitManager::GetSingleton().ReApplyAllAssignments();  // outfits first
@@ -92,6 +94,7 @@ static void OnPreLoadGame()
     TailorUI::GetSingleton().CloseForLifecycle(Tailor::Preview::EndReason::PreLoadGame);
     WigManager::GetSingleton().ClearHeadwearForGameLoad();
     OBodyCompat::GetSingleton().OnPreLoadGame();
+    SKEECompat::GetSingleton().ResetForGameLoad();
     CellHandler::InvalidatePendingOutfitTasks();
     SituationHandler::GetSingleton()->ResetForGameLoad();
     OutfitManager::GetSingleton().PrepareForGameLoad();
@@ -105,6 +108,7 @@ static void SKSEMessageHandler(SKSE::MessagingInterface::Message* message)
         break;
     case SKSE::MessagingInterface::kPostPostLoad:
         OBodyCompat::GetSingleton().RequestAPI();
+        SKEECompat::GetSingleton().RequestAPI();
         SmoothCamCompat::GetSingleton().RequestAPI();
         break;
     case SKSE::MessagingInterface::kDataLoaded:
@@ -129,6 +133,7 @@ static void SKSEMessageHandler(SKSE::MessagingInterface::Message* message)
         WigManager::GetSingleton().SetRecoveryEnabled(false);
         TailorUI::GetSingleton().CloseForLifecycle(Tailor::Preview::EndReason::NewGame);
         WigManager::GetSingleton().ClearHeadwearForGameLoad();
+        SKEECompat::GetSingleton().ResetForGameLoad();
         CellHandler::InvalidatePendingOutfitTasks();
         SituationHandler::GetSingleton()->ResetForGameLoad();
         OutfitManager::GetSingleton().PrepareForGameLoad();

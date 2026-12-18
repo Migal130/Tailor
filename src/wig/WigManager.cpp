@@ -4,6 +4,7 @@
 #include "wig/WigInventory.h"
 #include "events/SituationHandler.h"
 #include "events/CellHandler.h"
+#include "events/DressAuditPolicy.h"
 #include "events/SituationHelmets.h"
 #include "outfit/Children.h"
 #include "player/PlayerModel.h"
@@ -1167,6 +1168,7 @@ void WigManager::ScheduleActorHairRetint(RE::ActorHandle handle, std::initialize
 void WigManager::ReEquipAllAssignments()
 {
     auto& assignments = WigAssignments::GetSingleton();
+    const auto settleMs = static_cast<int32_t>(Tailor::Situations::kArrivalSettle.count());
 
     for (auto& [actorFormId, state] : assignments.GetAll()) {
         auto* form = RE::TESForm::LookupByID(actorFormId);
@@ -1175,35 +1177,23 @@ void WigManager::ReEquipAllAssignments()
         }
 
         auto* actor = form->As<RE::Actor>();
-        if (!actor || actor->IsPlayerRef()) {
+        if (!actor || actor->IsPlayerRef() || !actor->Is3DLoaded()) {
             continue;
         }
-
-        if (!actor->Is3DLoaded()) {
-            CellHandler::QueueWigReEquip(actor->GetHandle());
+        if (assignments.HasAnySituation(actorFormId)) {
             continue;
         }
-        // An unloaded child is queued above; the wig re-equip releases them once 3D loads.
-        if (Tailor::Children::Skip(actor)) continue;
-        if (state.currentWig.formId != 0 && !state.currentWig.plugin.empty()) {
-            EquipWig(actor, state.currentWig);
-        }
-
-        if (state.HasHairColor()) {
-            auto handle = actor->GetHandle();
-            auto r = static_cast<uint8_t>(state.hairColorR);
-            auto g = static_cast<uint8_t>(state.hairColorG);
-            auto b = static_cast<uint8_t>(state.hairColorB);
-            ScheduleHairColorDefers(handle, r, g, b, {1, 5, 12});
+        if (Tailor::Children::Skip(actor)) {
+            continue;
         }
 
         if (state.currentWig.formId != 0 || state.HasHairColor()) {
-            ScheduleActorHairRetint(actor->GetHandle(), {1, 5, 12});
+            CellHandler::QueueWigReEquip(actor->GetHandle(), settleMs + 80, true);
         }
     }
 
     // Situational wig re-equip
-    auto allSituational = WigAssignments::GetSingleton().GetAllSituational();
+    auto allSituational = assignments.GetAllSituational();
     for (auto& [actorFormId, wsa] : allSituational) {
         if (!wsa.HasAnySituation()) continue;
 
@@ -1215,20 +1205,8 @@ void WigManager::ReEquipAllAssignments()
 
         SituationHandler::GetSingleton()->ClearCachedSituation(actorFormId);
         if (actor->Is3DLoaded()) {
-            SituationHandler::GetSingleton()->ApplyForSituation(actor);
+            CellHandler::QueueWigReEquip(actor->GetHandle(), settleMs + 80, true);
         }
-
-        // Hair color (per-actor, not per-situation)
-        auto state = WigAssignments::GetSingleton().GetState(actorFormId);
-        if (state && state->HasHairColor()) {
-            auto handle = actor->GetHandle();
-            auto r = static_cast<uint8_t>(state->hairColorR);
-            auto g = static_cast<uint8_t>(state->hairColorG);
-            auto b = static_cast<uint8_t>(state->hairColorB);
-            ScheduleHairColorDefers(handle, r, g, b, {1, 5, 12});
-        }
-
-        ScheduleActorHairRetint(actor->GetHandle(), {1, 5, 12});
     }
 
     logger::info("Re-equipped all wig assignments after game load");

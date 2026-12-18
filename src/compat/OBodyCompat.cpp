@@ -70,6 +70,9 @@ namespace
 
     OBodyReadinessListener g_readinessListener;
     OBodyActorChangeListener g_actorChangeListener;
+
+    constexpr auto kAPISettleTime = std::chrono::seconds(8);
+    constexpr auto kLegacySettleTime = std::chrono::seconds(8);
 }
 
 OBodyCompat& OBodyCompat::GetSingleton()
@@ -190,6 +193,7 @@ void OBodyCompat::OnOBodyNoLongerReady()
     _intentionallyUnassignedActors.clear();
     _waitingLogged.clear();
     _readyAt = {};
+    _legacySessionStart = {};
     logger::info("OBodyCompat: OBody API is no longer ready");
 }
 
@@ -203,6 +207,13 @@ void OBodyCompat::OnPreLoadGame()
     _intentionallyUnassignedActors.clear();
     _waitingLogged.clear();
     _readyAt = {};
+    _legacySessionStart = {};
+}
+
+void OBodyCompat::OnPostLoadGame()
+{
+    std::lock_guard lock(_stateMutex);
+    _legacySessionStart = std::chrono::steady_clock::now();
 }
 
 void OBodyCompat::OnNewGame()
@@ -222,6 +233,7 @@ void OBodyCompat::OnNewGame()
     _intentionallyUnassignedActors.clear();
     _waitingLogged.clear();
     _readyAt = {};
+    _legacySessionStart = std::chrono::steady_clock::now();
 }
 
 void OBodyCompat::OnActorPresetEvent(
@@ -284,9 +296,6 @@ bool OBodyCompat::PrepareActorForAutomaticOutfitChange(RE::Actor* actor)
     if (!actor->HasKeywordString("ActorTypeNPC") || actor->IsChild()) {
         return true;
     }
-
-    constexpr auto kAPISettleTime = std::chrono::seconds(8);
-    constexpr auto kLegacySettleTime = std::chrono::seconds(8);
 
     const auto actorId = actor->GetFormID();
     const auto now = std::chrono::steady_clock::now();
@@ -481,4 +490,63 @@ bool OBodyCompat::TryRefreshMorphs(RE::Actor*)
     }
 
     return true;
+}
+
+bool OBodyCompat::IsSafeToApplyMorphs(RE::Actor* actor)
+{
+    if (!_installed.load()) {
+        return true;
+    }
+    if (!actor) {
+        return false;
+    }
+    if (!actor->HasKeywordString("ActorTypeNPC") || actor->IsChild()) {
+        return true;
+    }
+
+    std::lock_guard lock(_stateMutex);
+    const auto actorId = actor->GetFormID();
+
+    if (!_api) {
+        if (_preparedActors.contains(actorId)) {
+            return true;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (auto it = _legacyWaitStarted.find(actorId); it != _legacyWaitStarted.end()) {
+            if (now - it->second < kLegacySettleTime) {
+                return false;
+            }
+            _preparedActors.insert(actorId);
+            _legacyWaitStarted.erase(it);
+            return true;
+        }
+        if (_legacySessionStart.time_since_epoch().count() == 0) {
+            return false;
+        }
+        return now - _legacySessionStart >= kLegacySettleTime;
+    }
+
+    if (!_apiReady.load()) {
+        return false;
+    }
+    if (_intentionallyUnassignedActors.contains(actorId)) {
+        return true;
+    }
+
+    const auto* npc = actor->GetActorBase();
+    if (!npc) {
+        return false;
+    }
+
+    OBody::API::PresetCounts counts{};
+    _api->GetPresetCounts(counts);
+    const bool female = npc->GetSex() == RE::SEX::kFemale;
+    const bool hasPresetForSex = female
+        ? (counts.female + counts.femaleBlacklisted) > 0
+        : (counts.male + counts.maleBlacklisted) > 0;
+    if (!hasPresetForSex) {
+        return true;
+    }
+
+    return _api->ActorIsProcessed(actor) || _api->ActorIsBlacklisted(actor);
 }
